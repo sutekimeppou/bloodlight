@@ -1,0 +1,106 @@
+/// Remembers what was opened for each query, to rank it first next time.
+namespace bloodlight
+
+priv const MAX_QUERIES: u64 = 500
+
+@derive(std.Json)
+priv struct Query {
+    text: str
+    targets: Map<str, u64>
+}
+
+/// Exact queries rank first, then those the query starts, then fuzzy ones by how well they match.
+@derive(Copy, Eq, Ord)
+pub struct Usage {
+    exact: u64 = 0
+    prefix: u64 = 0
+    fuzzy: i64 = 0
+    fuzzy_count: u64 = 0
+}
+
+pub struct History {
+    priv path: str = ""
+    priv queries: Vec<Query> = []
+}
+
+pub fn History.load(home: str) -> History needs { std.sys.Fs, std.sys.Stdio } {
+    let path = std.path.join(home, ".local/state/bloodlight/history.json")
+    if !exists(path) { return History { path } }
+    let queries = try {
+        std.json.decode<Vec<Query>>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bloodlight: could not read $path, starting a new history")
+            []
+        }
+    }
+    History { path, queries }
+}
+
+pub fn History.scores(history: History, query: str, mut matcher: fuzzy.Matcher) -> Map<str, Usage> {
+    let scores = Map.new<str, Usage>()
+    for past in history.queries {
+        let exact = past.text == query
+        let prefix = !exact && past.text.starts_with(query)
+        let close: Option<i64> = if exact || prefix || query.len() < 4 { .None } else { matcher.score_only(query, past.text) }
+        if !exact && !prefix && close is .None { continue }
+
+        past.targets.for_each { target, count =>
+            let usage = scores.lookup(target) ?? Usage {}
+            if exact { usage.exact = count }
+            else if prefix { usage.prefix += count }
+            else if close is .Some(score) {
+                if score > usage.fuzzy { usage.fuzzy = score; usage.fuzzy_count = count }
+                else if score == usage.fuzzy { usage.fuzzy_count += count }
+            }
+            scores.insert(target.clone(), usage)
+        }
+    }
+    scores
+}
+
+pub fn History.record(mut history: History, query: str, target: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let text = lowercase(query.trim())
+    if text.is_empty() || target.is_empty() { return }
+
+    let latest = Query { text: text.clone(), targets: Map.new() }
+    for i in 0..history.queries.len() {
+        if history.queries[i].text == text {
+            latest = history.queries.remove(i) catch { NotFound {} => break }
+            break
+        }
+    }
+    latest.targets.insert(target.clone(), (latest.targets.lookup(target) ?? 0) + 1)
+    history.queries.push(move latest)
+    if history.queries.len() > MAX_QUERIES { let _ = history.queries.remove(0) catch { NotFound {} => return } }
+    history.save()
+}
+
+/// Forgets targets that no longer exist.
+pub fn History.prune(mut history: History, entries: Vec<Entry>) needs { std.sys.Fs, std.sys.Stdio } {
+    let known = Set.new<str>()
+    for entry in entries { let _ = known.insert(entry.history_key.clone()) }
+    let changed = false
+    for i in 0..history.queries.len() {
+        let gone: Vec<str> = []
+        for target in history.queries[i].targets.keys_view() {
+            if !known.contains(target) { gone.push(target.clone()) }
+        }
+        for target in gone {
+            let _ = history.queries[i].targets.remove(target)
+            changed = true
+        }
+    }
+    if !changed { return }
+    history.queries.retain { q => q.targets.len() > 0 }
+    history.save()
+}
+
+priv fn History.save(history: History) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(history.path) ?? "/")?
+        std.sys.Fs.write_atomic(history.path, std.json.encode(history.queries))?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("bloodlight: could not save ${history.path}")
+    }
+}

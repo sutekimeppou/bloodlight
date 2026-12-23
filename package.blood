@@ -1,0 +1,19 @@
+/// Bloodlight, a macOS launcher.
+Package {
+    name: "bloodlight"
+    version: "0.1.0"
+    entry: "bloodlight.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "fuzzy", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["bloodlight_*"]
+        macos: Link {
+            c_sources: ["src/native/bloodlight.m"]
+            c_flags: ["-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "ServiceManagement"]
+        }
+    }
+}

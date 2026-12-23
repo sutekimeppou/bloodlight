@@ -1,0 +1,143 @@
+/// The ink: a slow, marbled liquid printed as dots, one to a point. It runs from the selected
+/// name to the moon.
+namespace bloodlight
+
+pub const TAG_X: f32 = 43.0
+priv const TAG_H: u64 = 26
+/// The meter beside the tag is thinner than it by this much above and below.
+priv const METER_INSET: u64 = 5
+// Pixels as the image takes them, with red in the lowest byte.
+priv const RED: u32 = 0xff3a1fdc
+priv const WET: u32 = 0xff7668f4
+priv const DARK: u32 = 0xff0a0a0a
+priv const HATCH: u32 = 0xff303030
+
+/// Where the ink lies on the panel, in points, and the image that shows it.
+@derive(Copy)
+pub struct Sheet {
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+}
+
+/// What there is to print, in points from the panel's top left.
+@derive(Copy)
+pub struct Print {
+    /// Seconds, for the drift.
+    pub time: f32
+    /// How far the ink has run, from 0 to 1.
+    pub fill: f32
+    /// Fades from 1 after each letter.
+    pub kick: f32
+    /// The top of the tag behind the selected name, and where it ends.
+    pub y: u64
+    pub end: f32
+    /// Whether a channel leads from it to the moon.
+    pub runs: bool
+}
+
+/// Prints on a sheet `width` points wide, and gives its pixels, two to a point.
+pub fn Print.paint(p: Print, mut sheet: Sheet, width: u64) -> Vec<u8> {
+    sheet.x = 0
+    sheet.y = p.y
+    sheet.w = width
+    sheet.h = TAG_H
+    let field = Field.new(sheet, p.time)
+    let pixels: Vec<u8> = []
+    pixels.reserve(sheet.w * sheet.h * 16)
+    let line: Vec<u32> = []
+    for y in 0..sheet.h {
+        line.clear()
+        for x in 0..sheet.w { line.push(p.dot(x.to_f32(), y, field.at(x, y))) }
+        for _ in 0..2 { for dot in line { pixels.push_u32_le(dot); pixels.push_u32_le(dot) } }
+    }
+    pixels
+}
+
+/// How strong ink has to be to print a dot at a point: interleaved gradient noise.
+pub fn screen_at(x: f32, y: f32) -> f32 { std.f32.fract(52.982919 * std.f32.fract(0.06711056 * x + 0.00583715 * y)) }
+
+/// The dot at `x` in a row of the tag, given how bright the liquid is there. 0 is clear.
+priv fn Print.dot(p: Print, x: f32, row: u64, light: f32) -> u32 {
+    let panel_y = (p.y + row).to_f32()
+    let screen = screen_at(x, panel_y)
+    let y = row.to_f32()
+    let end = p.end
+    if x < end + 2.0 {
+        // The tag's edges are worn: here and there a stretch stands out.
+        let above = worn(x / 7.0, 1.0)
+        let below = worn(x / 9.0, 2.0)
+        let side = worn(y / 5.0, 3.0)
+        let inside = y >= above && y < TAG_H.to_f32() - below && x >= TAG_X + side && x < end + 2.0 - side
+        if inside { return if hash(x, y) > 0.996 { DARK } else { RED } }
+    }
+    let right = moon_edge(panel_y)
+    if !p.runs || x < end + 6.0 || x >= right || row < METER_INSET || row >= TAG_H - METER_INSET { return 0 }
+    // The front of the ink is liquid too.
+    let start = end + 6.0
+    let tip = start + (right - start) * p.fill + (std.f32.sin(y * 0.55 + p.time * 4.0) * 2.0 + (light - 0.5) * 5.0) * ui.clamp01((1.0 - p.fill) * 12.0)
+    if x >= tip { return if (x.to_u64() + row) % 6 == 0 { HATCH } else { 0 } }
+    let front = ui.clamp01(1.0 - (tip - x) / 70.0)
+    if 0.44 + 0.6 * light + 0.28 * front + 0.4 * p.kick <= screen { return 0 }
+    if p.kick * front > std.f32.fract(screen + 0.417) { WET } else { RED }
+}
+
+priv fn worn(at: f32, seed: f32) -> f32 { if hash(std.f32.floor(at), seed) > 0.72 { 0.0 } else { 1.0 } }
+
+/// The liquid's brightness, worked out at every fourth point across and second down, and
+/// blended between.
+priv struct Field { across: u64, lights: Vec<f32> }
+
+priv fn Field.new(sheet: Sheet, time: f32) -> Field {
+    let across = sheet.w / 4 + 2
+    let lights: Vec<f32> = []
+    for row in 0..sheet.h / 2 + 2 {
+        for col in 0..across { lights.push(caustic((sheet.x + col * 4).to_f32() / 34.0, (sheet.y + row * 2).to_f32() / 16.0, time * 0.8)) }
+    }
+    Field { across, lights }
+}
+
+priv fn Field.at(f: Field, x: u64, y: u64) -> f32 {
+    let i = y / 2 * f.across + x / 4
+    let u = (x % 4).to_f32() * 0.25
+    let v = (y % 2).to_f32() * 0.5
+    let above = f.lights[i] + (f.lights[i + 1] - f.lights[i]) * u
+    let below = f.lights[i + f.across] + (f.lights[i + f.across + 1] - f.lights[i + f.across]) * u
+    above + (below - above) * v
+}
+
+/// Two waves that bend each other, as light on the floor of a pool.
+priv fn caustic(x: f32, y: f32, t: f32) -> f32 {
+    let a = std.f32.sin(x * 2.1 - t * 1.1 + marble(x - t * 0.35, y) * 3.6)
+    let b = std.f32.sin(y * 2.8 + t * 0.85 + marble(x * 1.2, y * 1.2 + t * 0.25) * 3.0)
+    let c = 0.5 + 0.5 * a * b
+    c * (0.7 + 0.3 * c)
+}
+
+priv fn marble(x: f32, y: f32) -> f32 {
+    0.5 * noise(x, y) + 0.25 * noise((0.8 * x - 0.6 * y) * 2.03 + 11.7, (0.6 * x + 0.8 * y) * 2.03 + 11.7) + 0.12
+}
+
+priv fn noise(x: f32, y: f32) -> f32 {
+    let col = std.f32.floor(x)
+    let row = std.f32.floor(y)
+    let u = ease(x - col)
+    let v = ease(y - row)
+    let a = hash(col, row)
+    let b = hash(col, row + 1.0)
+    let above = a + (hash(col + 1.0, row) - a) * u
+    let below = b + (hash(col + 1.0, row + 1.0) - b) * u
+    above + (below - above) * v
+}
+
+priv fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// A number from 0 to 1 that looks random but is always the same for the same two.
+priv fn hash(x: f32, y: f32) -> f32 {
+    let a = std.f32.fract(x * 0.12334 + 0.37)
+    let b = std.f32.fract(y * 0.45621 + 0.71)
+    let d = a * (a + 45.32) + b * (b + 45.32)
+    std.f32.fract((a + d) * (b + d))
+}

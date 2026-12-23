@@ -1,0 +1,129 @@
+/// The blood moon behind the results: a cratered ball that turns slowly, printed in the same
+/// dots as the ink that runs to it. The panel shows only part of it.
+namespace bloodlight
+
+/// Its middle on the panel and its radius, in points.
+priv const MOON_X: f32 = 600.0
+priv const MOON_Y: f32 = 196.0
+priv const MOON_R: f32 = 182.0
+/// The strip of the panel its image covers, in points.
+pub const SKY_X: u64 = 350
+pub const SKY_W: u64 = 290
+
+pub const BONE: u32 = 0xffecf3ff
+
+@derive(Copy)
+pub struct MoonLight {
+    /// The height on the panel of the point on the moon's edge that the light comes from.
+    pub from: f32
+    /// From 0, a crescent, to 1.
+    pub phase: f32
+    /// How brightly the ink glows where it lands, from 0 to 1.
+    pub landed: f32
+}
+
+/// Where the moon's left edge is at height `y`.
+pub fn moon_edge(y: f32) -> f32 {
+    let dy = y - MOON_Y
+    MOON_X - std.f32.sqrt(ui.nonneg_f32(MOON_R * MOON_R - dy * dy))
+}
+
+@derive(Copy)
+priv struct Vec3 { x: f32, y: f32, z: f32 }
+
+priv fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn Vec3.unit(a: Vec3) -> Vec3 {
+    let n = 1.0 / std.f32.sqrt(a.dot(a))
+    Vec3 { x: a.x * n, y: a.y * n, z: a.z * n }
+}
+
+/// Where a crater lies, as a direction from the middle, and how wide it is.
+@derive(Copy)
+priv struct Crater { at: Vec3, size: f32 }
+
+/// Scattered evenly over the ball, a few large ones among many small.
+priv fn craters() -> Vec<Crater> {
+    let all: Vec<Crater> = []
+    for i in 0..46 {
+        let n = i.to_f32()
+        let y = 1.0 - (n + 0.5) / 23.0
+        let ring = std.f32.sqrt(1.0 - y * y)
+        let turn = n * 2.39996 + hash(n, 5.0) * 0.9
+        let size = if i % 11 == 3 { 0.3 } else { 0.06 + 0.13 * hash(n, 9.0) }
+        all.push(Crater { at: Vec3 { x: ring * std.f32.cos(turn), y, z: ring * std.f32.sin(turn) }, size })
+    }
+    all
+}
+
+/// The pixels of the top `height` points of the sky, two to a point, at `time` seconds.
+pub fn paint_sky(light: MoonLight, time: f32, height: u64) -> Vec<u8> {
+    let rise = std.num.max<f32>(std.num.min<f32>((light.from - MOON_Y) / MOON_R, 0.95), -0.95)
+    let source = Vec3 { x: -std.f32.sqrt(1.0 - rise * rise), y: rise, z: 0.0 }
+    let lean = -0.3 + 1.2 * light.phase
+    let sun = Vec3 { x: source.x * std.f32.cos(lean), y: source.y * std.f32.cos(lean), z: std.f32.sin(lean) }
+    let turn = time * 0.06
+    let moon = Moon { light, source, sun, c: std.f32.cos(turn), s: std.f32.sin(turn) }
+    // Only the craters on the near side can show.
+    let near: Vec<Crater> = []
+    for crater in craters() {
+        let p = crater.at
+        let at = Vec3 { x: p.x * moon.c + p.z * moon.s, y: p.y, z: p.z * moon.c - p.x * moon.s }
+        if at.z > -0.3 { near.push(Crater { at, size: crater.size }) }
+    }
+    let pixels: Vec<u8> = []
+    pixels.reserve(SKY_W * height * 16)
+    let line: Vec<u32> = []
+    for row in 0..height {
+        line.clear()
+        // Few craters cross any one row.
+        let y = (row.to_f32() + 0.5 - MOON_Y) / MOON_R
+        let crossing: Vec<Crater> = []
+        for crater in near { if std.f32.abs(crater.at.y - y) < crater.size * 1.3 { crossing.push(crater) } }
+        for col in SKY_X..SKY_X + SKY_W { line.push(moon.dot(crossing, col.to_f32(), row.to_f32())) }
+        for _ in 0..2 { for dot in line { pixels.push_u32_le(dot); pixels.push_u32_le(dot) } }
+    }
+    pixels
+}
+
+priv struct Moon { light: MoonLight, source: Vec3, sun: Vec3, c: f32, s: f32 }
+
+priv fn Moon.dot(m: Moon, craters: Vec<Crater>, px: f32, py: f32) -> u32 {
+    let x = (px + 0.5 - MOON_X) / MOON_R
+    let y = (py + 0.5 - MOON_Y) / MOON_R
+    let rim = x * x + y * y
+    let screen = screen_at(px, py)
+    if rim >= 1.0 {
+        // The lit side glows a little into the sky.
+        let far = std.f32.sqrt(rim)
+        let toward = ui.nonneg_f32((x * m.source.x + y * m.source.y) / far)
+        let glow = std.f32.exp((1.0 - far) * 9.0) * toward * toward * (0.16 + 0.3 * m.light.phase)
+        return if glow > screen + 0.02 { RED } else { 0 }
+    }
+    let at = Vec3 { x, y, z: std.f32.sqrt(1.0 - rim) }
+    if at.dot(m.sun) < -0.5 { return if screen < 0.02 { RED } else { DARK } }
+    // A crater's wall leans in toward its middle, and its rim leans out.
+    let face = at
+    let floor: f32 = 0.0
+    for crater in craters {
+        let dx = at.x - crater.at.x
+        let dy = at.y - crater.at.y
+        let dz = at.z - crater.at.z
+        let square = dx * dx + dy * dy + dz * dz
+        if square >= crater.size * crater.size * 1.69 { continue }
+        let far = std.f32.sqrt(square) / crater.size
+        let lean = if far < 0.7 { 0.0 } else if far < 1.0 { -0.75 * (far - 0.7) / 0.3 } else { 0.5 * (1.3 - far) / 0.3 }
+        let by = lean / (crater.size * std.num.max<f32>(far, 0.2))
+        face = Vec3 { x: face.x + dx * by, y: face.y + dy * by, z: face.z + dz * by }
+        if far < 0.9 { floor = 0.14 }
+    }
+    // Darker plains, fixed to the ground as it turns.
+    let gx = at.x * m.c - at.z * m.s
+    let gz = at.x * m.s + at.z * m.c
+    let plains = noise(gx * 2.3 + gz * 1.1 + 4.0, at.y * 2.6 + gz * 0.8 + 9.0) * 0.7 + noise(gx * 6.1 + 2.0, at.y * 6.7 + gz * 3.0) * 0.3
+    let lit = ui.clamp01(face.unit().dot(m.sun) * 1.25 + 0.05) * (0.55 + 0.6 * plains - floor)
+    let dx = x - m.source.x
+    let dy = y - m.source.y
+    let landed = m.light.landed * std.f32.exp(-(dx * dx + dy * dy) * 14.0)
+    if lit * 1.7 + landed * 0.9 - 1.0 > screen { BONE } else if lit * 1.35 + landed + 0.02 > screen { RED } else { DARK }
+}

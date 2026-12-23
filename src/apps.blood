@@ -1,0 +1,84 @@
+/// Finds the installed applications.
+namespace bloodlight
+
+struct Folder {
+    path: str
+    modified: std.time.Timestamp
+}
+
+/// The apps found, and every folder looked in, so a later look can tell whether any changed.
+pub struct Scan {
+    pub apps: Vec<Entry> = []
+    folders: Vec<Folder> = []
+    /// Whether every folder could be read. History is only pruned after a complete scan.
+    pub complete: bool = true
+}
+
+pub fn Scan.run(home: str) -> Scan needs { Mac, std.sys.Fs } {
+    let scan = Scan {}
+    for root in ["/Applications", "/System/Applications", "/System/Library/CoreServices/Applications"] {
+        scan.collect(root)
+    }
+    scan.collect(std.path.join(home, "Applications"))
+
+    // Apps that share a display name go by their file names instead.
+    let counts = Map.new<str, u64>()
+    for app in scan.apps { counts.insert(app.sort_name.clone(), (counts.lookup(app.sort_name) ?? 0) + 1) }
+    for i in 0..scan.apps.len() {
+        if (counts.lookup(scan.apps[i].sort_name) ?? 0) > 1 {
+            let path = scan.apps[i].target.clone()
+            scan.apps[i] = Entry.new(.App, file_stem(path), path)
+        }
+    }
+    scan.apps.sort_by { a, b => a.target.cmp(b.target) }
+    scan
+}
+
+/// Whether a folder has gained or lost something since the scan.
+pub fn Scan.is_stale(scan: Scan) -> bool needs { std.sys.Fs } {
+    for folder in scan.folders {
+        let now = std.sys.Fs.stat(folder.path) catch { std.sys.IoError { .. } => return true }
+        if now.modified != folder.modified { return true }
+    }
+    false
+}
+
+priv fn Scan.collect(mut scan: Scan, dir: str) needs { Mac, std.sys.Fs } {
+    let listed = try {
+        let modified = std.sys.Fs.stat(dir)?.modified
+        scan.folders.push(Folder { path: dir.clone(), modified })
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { scan.complete = false }
+            return
+        }
+    }
+
+    for item in listed {
+        if item.name.starts_with(".") || item.kind is .File { continue }
+        let path = std.path.join(dir, item.name)
+        if item.name.ends_with(".app") {
+            scan.apps.push(Entry.new(.App, display_name(path), path))
+        } else if item.kind is .Dir && !exists(std.path.join(path, "Contents/Info.plist")) {
+            // A renamed app bundle still holds helper apps, so only ordinary folders are searched.
+            scan.collect(path)
+        }
+    }
+}
+
+priv fn display_name(path: str) -> str needs { Mac } {
+    let out: [u8; 512] = [0u8; 512]
+    let n = Mac.display_name(path, mut out)
+    if n == 0 { return file_stem(path) }
+    std.text.from_utf8_lossy(out[0..n])
+}
+
+priv fn file_stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    std.text.strip_suffix(name, ".app") catch { NotFound {} => name }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}

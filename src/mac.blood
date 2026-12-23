@@ -1,0 +1,17 @@
+/// The AppKit calls in `native/bloodlight.m`.
+namespace bloodlight
+
+pub extern service Mac {
+    fn attach(host: u64) = "bloodlight_attach"
+    /// Of the panel, in thousandths.
+    fn set_opacity(thousandths: u32) = "bloodlight_set_opacity"
+    fn launched_at_login() -> u32 = "bloodlight_launched_at_login"
+    fn reduce_motion() -> u32 = "bloodlight_reduce_motion"
+    fn display_name(path: [u8], mut out: [u8]) -> u64 = "bloodlight_display_name"
+    /// Fills a square with how light the icon is, from 1 to 255, or 0 where it is clear.
+    fn icon(path: [u8], mut out: [u8]) = "bloodlight_icon"
+    fn open_path(path: [u8]) -> u32 = "bloodlight_open_path"
+    fn open_url(url: [u8]) -> u32 = "bloodlight_open_url"
+    fn open_bundle(id: [u8]) -> u32 = "bloodlight_open_bundle"
+    fn set_login_item(enabled: u32) -> u32 = "bloodlight_set_login_item"
+}

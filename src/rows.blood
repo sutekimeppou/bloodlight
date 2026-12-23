@@ -1,0 +1,80 @@
+/// What the rows show besides their names, printed in the same dots as the moon: each app's icon,
+/// and a channel to the moon with as much ash in it as the query covers of the name. The selected
+/// row's icon is in blood, and its channel is left for the ink.
+namespace bloodlight
+
+pub const ICON: f32 = 22.0
+/// The side of an icon in dots, one to a point.
+priv const DOTS: u64 = 22
+/// Where the icons start on the panel.
+pub const ICON_X: u64 = 17
+/// How far the print reaches: past the moon's edge on every row.
+pub const ROWS_W: u64 = 470
+
+priv const ASH: u32 = 0xff5c5f62
+priv const CHALK: u32 = 0xffe2e6ea
+
+/// Loads one more icon, or gives false once every app has one. A few are slow to load, so it is
+/// done between frames ahead of time.
+pub fn Launcher.load_next_icon(mut s: Launcher) -> bool needs { Mac } {
+    while s.next_icon < s.entries.len() {
+        let path = s.entries[s.next_icon].target.clone()
+        let wanted = s.entries[s.next_icon].kind is .App && !s.icons.contains(path)
+        s.next_icon += 1
+        if wanted {
+            // How light the icon is at each dot, from 1 to 255, or 0 where it is clear.
+            let tones = Vec.filled(DOTS * DOTS, 0u8)
+            Mac.icon(path, mut tones)
+            s.icons.insert(path, tones)
+            s.rows_due = true
+            return true
+        }
+    }
+    false
+}
+
+/// The pixels of the rows in view, two to a point. `ends` is where the text of each one ends.
+pub fn Launcher.paint_rows(s: Launcher, ends: Vec<f32>) -> Vec<u8> {
+    let tall = ROW_H.to_u64()
+    let pixels: Vec<u8> = []
+    pixels.reserve(ROWS_W * ROWS * tall * 16)
+    for row in 0..ROWS {
+        let at = s.first + row
+        for y in 0..tall {
+            let line = Vec.filled(ROWS_W, 0u32)
+            if at < s.hits.len() {
+                let entry: view Entry = s.entries[s.hits[at]]
+                let selected = at == s.selected
+                let top = (tall - DOTS) / 2
+                if y >= top && y < top + DOTS && s.icons.get_view(entry.target) is .Some(tones) {
+                    for x in 0..DOTS { line[ICON_X + x] = icon_dot(tones[(y - top) * DOTS + x], x, y, selected) }
+                }
+                if !selected && y >= 13 && y < tall - 13 {
+                    let panel_y = LIST_Y + (row * tall + y).to_f32()
+                    let edge = moon_edge(panel_y)
+                    let tip = ends[row] + (edge - ends[row]) * s.coverage(at)
+                    for x in ends[row].to_u64()..std.num.min<u64>(edge.to_u64(), ROWS_W) {
+                        line[x] = channel_dot(x, y, panel_y, x.to_f32() < tip)
+                    }
+                }
+            }
+            for _ in 0..2 { for dot in line { pixels.push_u32_le(dot); pixels.push_u32_le(dot) } }
+        }
+    }
+    pixels
+}
+
+priv fn channel_dot(x: u64, y: u64, panel_y: f32, is_filled: bool) -> u32 {
+    if !is_filled { return if (x + y) % 6 == 0 { HATCH } else { 0 } }
+    let light = noise(x.to_f32() / 24.0, panel_y / 9.0)
+    if 0.35 + 0.6 * light > screen_at(x.to_f32(), panel_y) { ASH } else { 0 }
+}
+
+priv fn icon_dot(tone: u8, x: u64, y: u64, selected: bool) -> u32 {
+    if tone == 0 { return 0 }
+    let light = tone.to_f32() / 255.0
+    let screen = screen_at(x.to_f32(), y.to_f32())
+    if light * 1.7 - 0.9 > screen { if selected { BONE } else { CHALK } }
+    else if light * 0.8 + 0.3 > screen { if selected { RED } else { ASH } }
+    else { DARK }
+}

@@ -1,0 +1,47 @@
+/// What the launcher can open.
+namespace bloodlight
+
+@derive(Copy, Eq)
+pub enum Kind {
+    App
+    Link
+    /// Offered when nothing matches: a URL with the query in place of `{query}`.
+    Fallback
+}
+
+@derive(Eq)
+pub struct Entry {
+    pub kind: Kind
+    pub name: str
+    /// The path of an app, the URL of anything else.
+    pub target: str
+    pub sort_name: str
+    /// How the history names this entry, or empty for a fallback, which it leaves out.
+    pub history_key: str
+    pub detail: str
+}
+
+pub fn Entry.new(kind: Kind, name: str, target: str) -> Entry {
+    Entry {
+        kind
+        name: name.clone()
+        target: target.clone()
+        sort_name: lowercase(name)
+        history_key: match kind {
+            .App => "app:$target"
+            .Link => "url:$target"
+            .Fallback => ""
+        }
+        detail: if kind is .App { "" } else { host_of(target) }
+    }
+}
+
+/// The host of a web address, or empty for any other URL.
+pub fn host_of(url: str) -> str {
+    let start: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return "" }
+    let end = start
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    url[start..end].clone()
+}
+
+pub fn lowercase(s: str) -> str { std.text.lower(s) }

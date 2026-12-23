@@ -1,0 +1,150 @@
+/// Reads `config.json`.
+namespace bloodlight
+
+@derive(std.Json)
+priv struct LinkFile {
+    @std.Json(default: true) id: str
+    name: str
+    url: str
+}
+
+@derive(std.Json)
+priv struct AppFile {
+    id: str
+    bundle_id: str
+}
+
+@derive(std.Json)
+priv struct Binding {
+    action: str
+    @std.Json(default: true) id: str
+}
+
+@derive(std.Json)
+priv struct ConfigFile {
+    @std.Json(default: true) start_at_login: bool
+    @std.Json(default: true) hotkeys: Map<str, Binding>
+    @std.Json(default: true) apps: Vec<AppFile>
+    @std.Json(default: true) quicklinks: Vec<LinkFile>
+    @std.Json(default: true) fallbacks: Vec<LinkFile>
+}
+
+@derive(Eq)
+pub enum Action {
+    Toggle
+    OpenBundle(str)
+    OpenUrl(str)
+}
+
+@derive(Eq)
+pub struct Hotkey {
+    pub keys: str
+    pub code: u32
+    pub mods: ui.Mods
+    pub action: Action
+}
+
+pub struct Config {
+    pub start_at_login: bool = false
+    pub hotkeys: Vec<Hotkey> = []
+    pub links: Vec<Entry> = []
+}
+
+pub struct BadConfig { pub reason: str }
+
+/// Reads `~/.config/bloodlight/config.json`, or gives the defaults without one.
+pub fn Config.load(home: str) -> Config needs { std.sys.Fs } fails { BadConfig } {
+    let path = std.path.join(home, ".config/bloodlight/config.json")
+    if exists(path) { Config.parse(read_file(path)?)? } else { Config { hotkeys: [default_toggle()] } }
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => fail BadConfig { reason: "could not read $path" }
+        std.Malformed { .. } => fail BadConfig { reason: "$path is not UTF-8" }
+    }
+}
+
+pub fn Config.parse(text: str) -> Config fails { BadConfig } {
+    let file = std.json.decode<ConfigFile>(text) catch { bad => fail BadConfig { reason: bad.format_in(text) } }
+    let config = Config { start_at_login: file.start_at_login }
+
+    for link in file.quicklinks { config.links.push(Entry.new(.Link, link.name, link.url)) }
+    for link in file.fallbacks {
+        if !link.url.contains("{query}") {
+            fail BadConfig { reason: "fallback ${link.name} needs {query} in its URL" }
+        }
+        config.links.push(Entry.new(.Fallback, link.name, link.url))
+    }
+
+    let toggles = false
+    file.hotkeys.for_each { keys, binding =>
+        let action = if binding.action == "toggle_launcher" {
+            toggles = true
+            Action.Toggle
+        } else if binding.action == "launch" {
+            target_of(file, binding.id)?
+        } else {
+            fail BadConfig { reason: "hotkey $keys has an unknown action ${binding.action}" }
+        }
+        let .Some((code, mods)) = parse_keys(keys) else {
+            fail BadConfig { reason: "hotkey $keys needs a known key with cmd, ctrl or option" }
+        }
+        config.hotkeys.push(Hotkey { keys: keys.clone(), code, mods, action })
+    }
+    let default = default_toggle()
+    let taken = config.hotkeys.any { key => key.code == default.code && key.mods == default.mods }
+    if !toggles && !taken { config.hotkeys.push(default) }
+    config
+}
+
+priv fn target_of(file: ConfigFile, id: str) -> Action fails { BadConfig } {
+    if id.is_empty() { fail BadConfig { reason: "a launch hotkey needs an ID" } }
+    for app in file.apps { if app.id == id { return .OpenBundle(app.bundle_id.clone()) } }
+    for link in file.quicklinks { if link.id == id { return .OpenUrl(link.url.clone()) } }
+    fail BadConfig { reason: "a hotkey launches the unknown ID $id" }
+}
+
+pub fn default_toggle() -> Hotkey {
+    Hotkey { keys: "option+shift+space", code: 49, mods: ui.Mods { opt: true, shift: true }, action: .Toggle }
+}
+
+/// The macOS virtual key code and modifiers of a hotkey such as `cmd+shift+k`.
+pub fn parse_keys(keys: str) -> Option<(u32, ui.Mods)> {
+    let mods = ui.Mods {}
+    let code: Option<u32> = .None
+    for part in lowercase(keys).split("+") {
+        if part == "cmd" || part == "command" { mods.cmd = true }
+        else if part == "ctrl" || part == "control" { mods.ctrl = true }
+        else if part == "option" || part == "opt" || part == "alt" { mods.opt = true }
+        else if part == "shift" { mods.shift = true }
+        else if code is .Some(_) { return .None }
+        else {
+            code = key_code(part)
+            if code is .None { return .None }
+        }
+    }
+    if !(mods.cmd || mods.ctrl || mods.opt) { return .None }
+    let .Some(found) = code else { return .None }
+    .Some((found, mods))
+}
+
+/// The keys of a US layout at their virtual key codes.
+priv const KEYS: str = "a s d f h g z x c v ? b q w e r y t 1 2 3 4 6 5 = 9 7 - 8 0 ] o u [ i p enter l j ' k ; \\ , / n m . tab space ` backspace ? escape"
+
+priv const NAMED: [(str, u32); 16] = [
+    ("left", 123), ("right", 124), ("down", 125), ("up", 126),
+    ("f1", 122), ("f2", 120), ("f3", 99), ("f4", 118), ("f5", 96), ("f6", 97),
+    ("f7", 98), ("f8", 100), ("f9", 101), ("f10", 109), ("f11", 103), ("f12", 111),
+]
+
+priv fn key_code(name: str) -> Option<u32> {
+    if name == "?" { return .None }
+    let code: u32 = 0
+    for key in KEYS.split(" ") {
+        if key == name { return .Some(code) }
+        code += 1
+    }
+    for (key, at) in NAMED { if key == name { return .Some(at) } }
+    .None
+}

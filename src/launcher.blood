@@ -1,0 +1,276 @@
+/// The launcher's state and how messages change it. Nothing here touches the system: `main`
+/// carries out `Errand`s between frames.
+namespace bloodlight
+
+pub const ROWS: u64 = 7
+/// Reopening within this long brings the last query back, for typing to replace.
+priv const RESUME_NS: u64 = 10_000_000_000
+
+priv const ENTER: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.14, bounce: 0.0 })
+priv const RESIZE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.17, bounce: 0.0 })
+/// The ink runs quickly to where it is going and settles slowly.
+priv const RUN: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.32, bounce: 0.0 })
+priv const KICK: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
+priv const EXIT: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.11, bounce: 0.0 })
+
+pub enum Msg {
+    Edit(ui.FieldChange)
+    Next
+    Prev
+    Go
+    Press { at: u64 }
+    Close
+    Hotkey { id: u32 }
+    Focus { on: bool }
+    /// The panel has been drawn on screen for the first time.
+    Ready
+    Quit
+}
+
+/// Something `main` does with the system once the message is handled.
+pub enum Errand {
+    /// Place the panel and pick up changed settings and apps.
+    Show
+    Open { entry: Entry, query: str }
+    Act(Action)
+}
+
+pub struct Launcher {
+    pub entries: Vec<Entry> = []
+    pub hits: Vec<u64> = []
+    /// Which bytes of each result's name the query matched.
+    pub marks: Vec<Vec<u64>> = []
+    pub selected: u64 = 0
+    /// The first result in view.
+    pub first: u64 = 0
+    /// Whether the query is the last one brought back, which typing replaces.
+    pub resumed: bool = false
+    pub field: ui.TextField = ui.TextField {}
+    pub history: History = History {}
+    pub config: Config = Config {}
+    matcher: fuzzy.Matcher = fuzzy.Matcher.new(.Insensitive)
+    pub errands: Vec<Errand> = []
+
+    pub now: u64 = 0
+    pub open: bool = false
+    /// Whether the window is on screen, which outlasts `open` by the fade.
+    pub visible: bool = false
+    /// The panel's top left corner. Screens count upward.
+    pub corner: Option<ui.app.Point> = .None
+    pub still: bool = false
+    /// Whether a message may have changed the picture since it was last drawn.
+    pub changed: bool = true
+    pub presence: ui.motion.Track = ui.motion.Track.rest(0.0)
+    pub height: ui.motion.Track = ui.motion.Track.rest(BAR_H)
+    pub sheet: Sheet = Sheet {}
+    /// The apps' icons by path, and the next entry to load one for.
+    pub icons: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    pub next_icon: u64 = 0
+    /// The icons and channels of the rows in view, and whether they have changed since.
+    pub rows_image: ui.ImageId = ui.ImageId.none()
+    pub rows_due: bool = true
+    pub moon: ui.ImageId = ui.ImageId.none()
+    pub moon_h: u64 = 0
+    /// When the moon was last painted.
+    pub moon_at: u64 = 0
+    /// How far the ink has run: toward the moon, as more of the selected name is typed.
+    pub fill: ui.motion.Track = ui.motion.Track.rest(0.0)
+    /// The selected row's place in the list, for the moon's light to follow.
+    pub glide: ui.motion.Track = ui.motion.Track.rest(0.0)
+    /// Jumps to 1 with each letter.
+    pub kick: ui.motion.Track = ui.motion.Track.rest(0.0)
+    focused: bool = false
+    closed_at: u64 = 0
+}
+
+pub fn Launcher.query(s: Launcher) -> view str { std.text.trim_view(s.field.value) }
+
+pub fn Launcher.is_searching(s: Launcher) -> bool { !s.query().is_empty() }
+
+/// The entry at `at` in the results.
+pub fn Launcher.chosen(s: Launcher, at: u64) -> Option<Entry> {
+    if at < s.hits.len() { .Some(s.entries[s.hits[at]].clone()) } else { .None }
+}
+
+pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.changed = true
+    match move msg {
+        .Edit(change) => {
+            let was_searching = s.is_searching()
+            let old = s.field.value.clone()
+            let resumed = std.mem.replace(mut s.resumed, false)
+            if !(s.field.apply_change(change) is .Changed) { return }
+            if resumed {
+                let typed = if s.field.value.starts_with(old) { s.field.value[old.len()..].clone() } else { "" }
+                s.field.set(typed)
+            }
+            s.selected = 0
+            s.search()
+            s.run_ink(s.is_searching() != was_searching)
+            if !s.still {
+                s.kick.snap(1.0)
+                s.kick.retarget(0.0, KICK, s.now)
+            }
+        }
+        .Next => s.step(true)
+        .Prev => s.step(false)
+        .Go => s.launch(s.selected)
+        .Press { at } => s.launch(at)
+        .Close => s.close()
+        .Hotkey { id } => {
+            // 0 is the app being opened again; the rest count from 1.
+            let ix = id.to_u64()
+            if ix > s.config.hotkeys.len() { return }
+            let action = if ix == 0 { Action.Toggle } else { s.config.hotkeys[ix - 1].action.clone() }
+            if action is .Toggle {
+                if s.open && ix != 0 { s.close() } else { s.show(mut cmds) }
+            } else {
+                s.close()
+                s.errands.push(.Act(move action))
+            }
+        }
+        .Focus { on } => {
+            // The panel is up a moment before it has focus, so only losing it counts.
+            if s.focused && !on { s.close() }
+            s.focused = on
+        }
+        .Ready => cmds.focus(field_id())
+        .Quit => cmds.quit()
+    }
+}
+
+priv fn Launcher.show(mut s: Launcher, mut cmds: ui.Cmds<Msg>) {
+    if s.open { return }
+    let resume = s.closed_at != 0 && s.now - s.closed_at < RESUME_NS && s.is_searching()
+    s.resumed = resume
+    // Setting it again puts the caret at the end.
+    s.field.set(if resume { s.field.value.clone() } else { "" })
+    if !resume { s.selected = 0 }
+    s.open = true
+    s.search()
+    s.run_ink(true)
+    s.height.snap(s.target_height())
+    s.presence.retarget(1.0, ENTER, s.now)
+    s.errands.push(.Show)
+    cmds.focus(field_id())
+}
+
+priv fn field_id() -> ui.Id { ui.key("root").child("bar").child("query") }
+
+/// Fades the panel out.
+priv fn Launcher.close(mut s: Launcher) {
+    if !s.open { return }
+    s.open = false
+    s.closed_at = s.now
+    s.presence.retarget(0.0, EXIT, s.now)
+}
+
+/// Shows the panel again after a launch failed.
+pub fn Launcher.fail_launch(mut s: Launcher) {
+    s.open = true
+    s.visible = true
+    s.presence.retarget(1.0, ENTER, s.now)
+}
+
+priv fn Launcher.launch(mut s: Launcher, at: u64) {
+    let .Some(entry) = s.chosen(at) else { return }
+    if !s.open { return }
+    s.select(at)
+    s.run_ink(false)
+    s.close()
+    // Gone at once, to not stand in the way of what opens.
+    s.presence.snap(0.0)
+    s.errands.push(.Open { entry, query: s.field.value.clone() })
+}
+
+/// How much of a result's name the query is long enough to cover, from 0 to 1.
+pub fn Launcher.coverage(s: Launcher, at: u64) -> f32 {
+    let name = s.entries[s.hits[at]].name.char_count()
+    ui.clamp01(s.query().char_count().to_f32() / std.num.max<u64>(name, 1).to_f32())
+}
+
+/// Sends the ink to where it belongs now, from nothing if it is `fresh` to that place.
+pub fn Launcher.run_ink(mut s: Launcher, fresh: bool) {
+    let to: f32 = if !s.is_searching() { 1.0 } else if s.hits.is_empty() { 0.0 } else { s.coverage(s.selected) }
+    if fresh { s.fill.snap(0.0) }
+    s.fill.retarget(to, if s.still { .Snap } else { RUN }, s.now)
+    s.glide.retarget((s.selected - s.first).to_f32() * ROW_H, if fresh || s.still { .Snap } else { RUN }, s.now)
+}
+
+/// Finds the results for the query. Keeps `selected` where it still fits.
+pub fn Launcher.search(mut s: Launcher) {
+    s.hits.clear()
+    s.marks.clear()
+    let query = lowercase(s.query())
+    if !query.is_empty() {
+        let usage = s.history.scores(query, mut s.matcher)
+        let found: Vec<Found> = []
+        for i in 0..s.entries.len() {
+            if s.entries[i].kind is .Fallback { continue }
+            if s.matcher.score_only(query, s.entries[i].name) is .Some(score) {
+                found.push(Found { entry: i, score, usage: usage.lookup(s.entries[i].history_key) ?? Usage {} })
+            }
+        }
+        found.sort_by { a, b =>
+            let by_usage = b.usage.cmp(a.usage)
+            if !(by_usage is .Equal) { by_usage }
+            else if a.score != b.score { b.score.cmp(a.score) }
+            else { s.entries[a.entry].sort_name.cmp(s.entries[b.entry].sort_name) }
+        }
+        for hit in found {
+            s.hits.push(hit.entry)
+            // Up to where the name shows whole.
+            let shown = short(s.entries[hit.entry].name)
+            let kept = if shown == s.entries[hit.entry].name { shown.len() } else { shown.len() - "…".len() }
+            let marks: Vec<u64> = []
+            if s.matcher.match_indices(query, s.entries[hit.entry].name) is .Some(found) {
+                for at in found.positions { if at < kept { marks.push(at) } }
+            }
+            s.marks.push(marks)
+        }
+        if found.is_empty() {
+            for i in 0..s.entries.len() { if s.entries[i].kind is .Fallback { s.hits.push(i); s.marks.push([]) } }
+        }
+    }
+    s.select(s.selected)
+    s.height.retarget(s.target_height(), if s.still { .Snap } else { RESIZE }, s.now)
+}
+
+@derive(Copy)
+priv struct Found { entry: u64, score: i64, usage: Usage }
+
+/// Swaps in new entries, keeping the selected one selected.
+pub fn Launcher.replace_entries(mut s: Launcher, move entries: Vec<Entry>) {
+    let kept = s.chosen(s.selected)
+    s.entries = move entries
+    s.next_icon = 0
+    s.search()
+    if kept is .Some(entry) {
+        for at in 0..s.hits.len() { if s.entries[s.hits[at]] == entry { s.select(at); break } }
+    }
+}
+
+priv fn Launcher.select(mut s: Launcher, at: u64) {
+    s.rows_due = true
+    s.selected = std.num.min<u64>(at, s.hits.len().saturating_sub(1))
+    if s.first > s.selected { s.first = s.selected }
+    if s.selected >= s.first + ROWS { s.first = s.selected + 1 - ROWS }
+}
+
+priv fn Launcher.step(mut s: Launcher, forward: bool) {
+    let n = s.hits.len()
+    if n == 0 { return }
+    s.select(if forward { (s.selected + 1) % n } else { (s.selected + n - 1) % n })
+    s.run_ink(false)
+}
+
+/// The results always get the same room, so the moon shows whole and nothing jumps.
+pub fn Launcher.target_height(s: Launcher) -> f32 {
+    if s.is_searching() { LIST_Y + ROWS.to_f32() * ROW_H + LIST_PAD } else { BAR_H }
+}
+
+/// Whether something is on its way that needs every frame the display can show. The drift of the
+/// ink, the moon and the stars does not.
+pub fn Launcher.is_rushing(s: Launcher) -> bool {
+    s.visible && (s.presence.is_active(s.now) || s.height.is_active(s.now) || s.fill.is_active(s.now) || s.glide.is_active(s.now) || s.kick.is_active(s.now))
+}

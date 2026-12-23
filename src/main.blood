@@ -1,0 +1,210 @@
+/// Bloodlight, a macOS launcher.
+namespace bloodlight
+
+/// Between frames while nothing but the drift moves, to spare the battery.
+priv const DRIFT_MS: u64 = 33
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    provide { ui.WindowHost, Mac } { run(std.sys.Env.var("HOME") ?? "/") }
+}
+
+priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Stdio } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+
+    r.font(FACE_TEXT, "OpenMonoKinky-Regular")
+    r.font(FACE_TAG, "OpenMonoKinky-SemiBold")
+
+    let s = Launcher { history: History.load(home) }
+    let scan = Scan.run(home)
+    let login: Option<bool> = .None
+    // With a broken config the launcher can still be opened.
+    let configured = false
+    s.config = Config { hotkeys: [default_toggle()] }
+    if load_config(home, mut login) is .Some(config) { configured = true; s.config = config }
+    s.rebuild(scan, configured)
+
+    let started = false
+    let focusable = false
+    let shown: f32 = -1.0
+    let drawn_at: u64 = 0
+    let rushed = false
+    while r.next(mut s, shell, draw, { mut s, move msg, mut cmds =>
+        s.now = ui.WindowHost.now_ns()
+        update(mut s, move msg, mut cmds)
+    }) {
+        s.now = r.now_ns()
+        if !started {
+            started = true
+            r.with_window(ui.app.MAIN) { w =>
+                let _ = w.set_dock_icon_visible(false)
+                Mac.attach(w.host_handle())
+            }
+            bind(mut r, s.config, Config {})
+            if Mac.launched_at_login() == 0 { let _ = r.send(mut s, ui.app.MAIN, .Hotkey { id: 0 }, update) }
+        }
+
+        // The field can't take focus before the panel's first visible frame.
+        if s.visible && !focusable {
+            focusable = true
+            let _ = r.send(mut s, ui.app.MAIN, .Ready, update)
+        }
+
+        for errand in std.mem.take(mut s.errands) {
+            match errand {
+                .Show => {
+                    let changed = scan.is_stale()
+                    if changed { scan = Scan.run(home) }
+                    if load_config(home, mut login) is .Some(config) {
+                        configured = true
+                        changed = changed || config.links != s.config.links
+                        bind(mut r, config, s.config)
+                        s.config = config
+                    }
+                    if changed { s.rebuild(scan, configured) }
+                    let still = Mac.reduce_motion() == 1
+                    if still != s.still { s.still = still; s.run_ink(true) }
+                    r.with_window(ui.app.MAIN) { w => if w.display_at_pointer() is .Some(d) { s.corner = .Some(place(d)) } }
+                    s.visible = true
+                }
+                .Open { entry, query } => {
+                    // Opening can take a moment, so the panel goes first.
+                    shown = 0.0
+                    Mac.set_opacity(0)
+                    if open(entry, query) { s.history.record(query, entry.history_key) } else { s.fail_launch() }
+                }
+                .Act(action) => {
+                    let opened = match action {
+                        .OpenBundle(id) => Mac.open_bundle(id)
+                        .OpenUrl(url) => Mac.open_url(url)
+                        .Toggle => 1
+                    }
+                    if opened == 0 { std.sys.Stdio.eprintln("bloodlight: a hotkey could not open its target") }
+                }
+            }
+            r.wake_now()
+        }
+
+        let presence = s.presence.sample(s.now).x
+        // Once it can no longer be seen it should not be taking keys either.
+        if s.visible && !s.open && presence < 0.01 {
+            s.visible = false
+            // One last frame with nothing moving in it, or Blood would go on waking for the next.
+            r.invalidate(ui.app.MAIN)
+        }
+        if presence != shown {
+            shown = presence
+            // The whole window fades as one, shadow included. Fading the blur by itself would
+            // have the shadow drawn again every frame.
+            Mac.set_opacity((ui.clamp01(presence) * 1000.0).to_u32())
+        }
+        let rushing = s.is_rushing()
+        let since = s.now.saturating_sub(drawn_at) / 1_000_000
+        let due = rushing || rushed || s.changed || (s.rows_due && s.is_searching()) || (!s.still && since >= DRIFT_MS)
+        if s.visible && due {
+            rushed = rushing
+            s.changed = false
+            drawn_at = s.now
+            since = 0
+            r.invalidate(ui.app.MAIN)
+            r.with_window(ui.app.MAIN) { mut w =>
+                if s.is_searching() {
+                    let sheet = Sheet { image: s.sheet.image }
+                    let pixels = s.print(w).paint(mut sheet, WIDTH.to_u64())
+                    sheet.image = w.replace_image(sheet.image, pixels.view_of(), sheet.w * 2, sheet.h * 2)
+                    s.sheet = sheet
+                    if s.rows_due {
+                        s.rows_due = false
+                        let pixels = s.paint_rows(s.text_ends(w))
+                        s.rows_image = w.replace_image(s.rows_image, pixels.view_of(), ROWS_W * 2, ROWS * ROW_H.to_u64() * 2)
+                    }
+                }
+                // The moon turns too slowly to need every frame.
+                let wait: u64 = if s.still { 0 } else if s.fill.is_active(s.now) || s.glide.is_active(s.now) { 15_000_000 } else { 50_000_000 }
+                let room = s.target_height().to_u64()
+                if s.now - s.moon_at > wait || s.moon_h != room {
+                    s.moon_at = s.now
+                    s.moon_h = room
+                    s.moon = w.replace_image(s.moon, paint_sky(s.moon_light(), s.time(), room).view_of(), SKY_W * 2, room * 2)
+                }
+            }
+        }
+        r.set_idle_wait_ms(if s.visible && !s.still { DRIFT_MS - since } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+        if s.load_next_icon() { r.wake_now() }
+    }
+    0
+}
+
+priv fn shell(s: Launcher, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    // A window is placed by its bottom edge, which has to move down as the panel grows for the
+    // search field to stay put. Whole points keep the two in step.
+    let height = std.f32.round(s.height.sample(s.now).x)
+    let origin: Option<ui.app.Point> = if s.corner is .Some(p) { .Some(ui.app.Point.new(p.x, p.y - height)) } else { .None }
+    let kind = ui.app.WindowKind.FloatingPanel {
+        size: ui.app.Size.new(WIDTH, height)
+        origin
+        visible: s.visible
+    }
+    sh.window_with(ui.app.MAIN, "Bloodlight", ui.app.WindowSpec { kind, theme: .Dark, motion: if s.still { .Reduced } else { .Full } })
+    sh.on_close(.Close)
+    sh.on_change { info => Msg.Focus { on: info.focused } }
+}
+
+/// The top left corner that centres the panel, 200 points below the top of the pointer's screen.
+priv fn place(d: ui.DisplayMetrics) -> ui.app.Point {
+    let screen = d.visible_rect()
+    ui.app.Point.new(std.f32.round(screen.x + (screen.w - WIDTH) * 0.5), std.f32.round(screen.y + screen.h - 200.0))
+}
+
+/// Reads the config, or reports what is wrong with it. `login` is whether the app was last set to
+/// start at login, unknown at first since the config may have changed while it was not running.
+priv fn load_config(home: str, mut login: Option<bool>) -> Option<Config> needs { Mac, std.sys.Fs, std.sys.Stdio } {
+    let config = Config.load(home) catch {
+        BadConfig { reason } => {
+            std.sys.Stdio.eprintln("bloodlight: $reason")
+            return .None
+        }
+    }
+    let wanted = config.start_at_login
+    if login != .Some(wanted) {
+        login = .Some(wanted)
+        if Mac.set_login_item(if wanted { 1 } else { 0 }) == 0 { std.sys.Stdio.eprintln("bloodlight: could not change the login item") }
+    }
+    .Some(config)
+}
+
+/// Puts together the entries from the scanned apps and the config. The history only forgets what
+/// is gone once the config was read, or it would forget every link.
+priv fn Launcher.rebuild(mut s: Launcher, scan: Scan, configured: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    let entries = scan.apps.clone()
+    entries.append_cloned(s.config.links)
+    if scan.complete && configured { s.history.prune(entries) }
+    s.replace_entries(move entries)
+}
+
+/// Registers the hotkeys, numbered from 1, unless they are the same as before.
+priv fn bind(mut r: ui.app.Runner<ui.app.Main, Msg>, config: Config, old: Config) needs { ui.WindowHost, std.sys.Stdio } {
+    if config.hotkeys == old.hotkeys { return }
+    let _ = r.with_window(ui.app.MAIN) { w =>
+        for i in 0..old.hotkeys.len() { let _ = w.unregister_hotkey(i.to_u32() + 1) }
+        for i in 0..config.hotkeys.len() {
+            let key = config.hotkeys[i].clone()
+            if !w.register_hotkey(i.to_u32() + 1, key.code, key.mods) {
+                std.sys.Stdio.eprintln("bloodlight: could not register ${key.keys}")
+            }
+        }
+    }
+}
+
+priv fn open(entry: Entry, query: str) -> bool needs { Mac } {
+    match entry.kind {
+        .App => Mac.open_path(entry.target) == 1
+        .Link => Mac.open_url(entry.target) == 1
+        .Fallback => {
+            let words = ""
+            std.enc.push_percent(mut words, query.trim(), .Component)
+            Mac.open_url(entry.target.replace("{query}", words)) == 1
+        }
+    }
+}
