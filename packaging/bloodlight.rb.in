@@ -1,0 +1,19 @@
+cask "bloodlight" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/sutekimeppou/bloodlight/releases/download/v#{version}/Bloodlight-#{version}-arm64.zip"
+  name "Bloodlight"
+  desc "App launcher that bleeds"
+  homepage "https://github.com/sutekimeppou/bloodlight"
+
+  depends_on arch: :arm64
+  depends_on macos: :sequoia
+
+  app "Bloodlight.app"
+
+  caveats <<~EOS
+    Bloodlight isn't notarized by Apple. If macOS blocks it, open it once, then
+    choose System Settings > Privacy & Security > Open Anyway.
+  EOS
+end

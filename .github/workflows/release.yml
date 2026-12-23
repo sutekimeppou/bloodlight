@@ -1,0 +1,97 @@
+name: Release
+
+# HOMEBREW_TAP_TOKEN needs Contents: Read and write on sutekimeppou/homebrew-tap.
+# Release by pushing v<version>, matching package.blood.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      BLOOD_CPU: generic
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read version
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
+
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG must match package.blood version v$version"
+            exit 1
+          fi
+
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "ASSET=Bloodlight-$version-arm64.zip" >> "$GITHUB_ENV"
+
+      # Before publishing, so a bad token can't leave a release without a cask.
+      - name: Check out tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sutekimeppou/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: dist/homebrew-tap
+
+      - name: Install the Blood version in package.lock
+        run: |
+          blood=$(sed -n 's|^ *ref: "refs/tags/v\(.*\)"$|\1|p' package.lock | sort -u)
+          installer="$RUNNER_TEMP/install-blood.sh"
+
+          curl -fsSL -o "$installer" "https://raw.githubusercontent.com/anomalyco/blood/v$blood/tools/install/install.sh"
+          sh "$installer" --version "$blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: |
+          blood check
+          git diff --exit-code -- package.lock
+
+      - name: Package
+        run: |
+          scripts/bundle.sh "$GITHUB_RUN_NUMBER"
+
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent Bloodlight.app "$ASSET"
+          shasum -a 256 "$ASSET" > SHA256SUMS
+
+          read -r checksum _ < SHA256SUMS
+          echo "SHA256=$checksum" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        run: |
+          gh release create "$TAG" "dist/$ASSET" dist/SHA256SUMS \
+            --verify-tag --title "Bloodlight $VERSION" --generate-notes
+
+      - name: Update cask
+        run: |
+          sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHA256@/$SHA256/g" \
+            packaging/bloodlight.rb.in > dist/homebrew-tap/Casks/bloodlight.rb
+
+          cd dist/homebrew-tap
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git add -- Casks/bloodlight.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update Bloodlight to $VERSION"
+            git push
+          fi
