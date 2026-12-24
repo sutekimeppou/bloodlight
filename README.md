@@ -2,6 +2,14 @@
 
 **The macOS launcher that bleeds**, written in [Blood](https://github.com/anomalyco/blood). Type, and blood runs from the app's name to the moon. Hit return, and you're there.
 
+## Install
+
+```sh
+brew install --cask sutekimeppou/tap/bloodlight
+```
+
+Needs macOS 15+ on Apple silicon. If macOS blocks it, go to **System Settings > Privacy & Security > Open Anyway**.
+
 ## Make it yours
 
 Everything is optional. Save this as `~/.config/bloodlight/config.json`, and changes apply the next time you open Bloodlight:
