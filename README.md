@@ -8,7 +8,7 @@
 brew install --cask sutekimeppou/tap/bloodlight
 ```
 
-Needs macOS 15+ on Apple silicon. If macOS blocks it, go to **System Settings > Privacy & Security > Open Anyway**.
+Bloodlight is ad-hoc signed but not notarized by Apple, so Gatekeeper blocks the first launch. Approve it in **System Settings > Privacy & Security > Open Anyway**.
 
 ## Make it yours
 

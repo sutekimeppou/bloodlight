@@ -13,7 +13,7 @@ cask "bloodlight" do
   app "Bloodlight.app"
 
   caveats <<~EOS
-    Bloodlight isn't notarized by Apple. If macOS blocks it, open it once, then
-    choose System Settings > Privacy & Security > Open Anyway.
+    Bloodlight is ad-hoc signed but not notarized by Apple, so Gatekeeper blocks
+    the first launch. Approve it in System Settings > Privacy & Security > Open Anyway.
   EOS
 end
