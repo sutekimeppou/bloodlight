@@ -12,7 +12,7 @@ Bloodlight is ad-hoc signed but not notarized by Apple, so Gatekeeper blocks the
 
 ## Make it yours
 
-Everything is optional. Save this as `~/.config/bloodlight/config.json`, and changes apply the next time you open Bloodlight:
+Everything is optional. Save this as `~/.config/bloodlight/config.json`, or put overrides in `config.local.json` beside it, and changes apply the next time you open Bloodlight:
 
 ```json
 {

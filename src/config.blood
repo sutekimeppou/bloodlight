@@ -1,4 +1,4 @@
-/// Reads `config.json`.
+/// Reads `config.json` and its optional `config.local.json`.
 namespace bloodlight
 
 @derive(std.Json)
@@ -22,7 +22,7 @@ priv struct Binding {
 
 @derive(std.Json)
 priv struct ConfigFile {
-    @std.Json(default: true) start_at_login: bool
+    @std.Json(default: true) start_at_login: Option<bool>
     @std.Json(default: true) hotkeys: Map<str, Binding>
     @std.Json(default: true) apps: Vec<AppFile>
     @std.Json(default: true) quicklinks: Vec<LinkFile>
@@ -52,10 +52,48 @@ pub struct Config {
 
 pub struct BadConfig { pub reason: str }
 
-/// Reads `~/.config/bloodlight/config.json`, or gives the defaults without one.
+/// Reads `~/.config/bloodlight/config.json` and layers `config.local.json` over it, or gives the
+/// defaults without either.
 pub fn Config.load(home: str) -> Config needs { std.sys.Fs } fails { BadConfig } {
-    let path = std.path.join(home, ".config/bloodlight/config.json")
-    if exists(path) { Config.parse(read_file(path)?)? } else { Config { hotkeys: [default_toggle()] } }
+    let dir = std.path.join(home, ".config/bloodlight")
+    let base = read_config(std.path.join(dir, "config.json"))?
+    let local = read_config(std.path.join(dir, "config.local.json"))?
+    Config.from_file(merge(move base, move local))?
+}
+
+/// Reads one config file, giving an empty layer without one.
+priv fn read_config(path: str) -> ConfigFile needs { std.sys.Fs } fails { BadConfig } {
+    if !exists(path) {
+        return ConfigFile {
+            start_at_login: .None
+            hotkeys: Map.new<str, Binding>()
+            apps: []
+            quicklinks: []
+            fallbacks: []
+        }
+    }
+    let text = read_file(path)?
+    std.json.decode<ConfigFile>(text) catch {
+        bad => fail BadConfig { reason: "$path: ${bad.format_in(text)}" }
+    }
+}
+
+/// Adds the local layer's entries and lets it override its hotkeys by key combination.
+priv fn merge(move base: ConfigFile, move local: ConfigFile) -> ConfigFile {
+    let file = ConfigFile {
+        start_at_login: if local.start_at_login is .Some(on) { .Some(on) } else { base.start_at_login }
+        hotkeys: base.hotkeys
+        apps: base.apps
+        quicklinks: base.quicklinks
+        fallbacks: base.fallbacks
+    }
+    local.hotkeys.for_each { keys, binding =>
+        file.hotkeys.insert(keys.clone(), Binding { action: binding.action.clone(), id: binding.id.clone() })
+    }
+    for app in move local.apps { file.apps.push(move app) }
+    for link in move local.quicklinks { file.quicklinks.push(move link) }
+    for link in move local.fallbacks { file.fallbacks.push(move link) }
+    file
 }
 
 priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
@@ -67,9 +105,24 @@ priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { BadConfig } {
 
 pub fn Config.parse(text: str) -> Config fails { BadConfig } {
     let file = std.json.decode<ConfigFile>(text) catch { bad => fail BadConfig { reason: bad.format_in(text) } }
-    let config = Config { start_at_login: file.start_at_login }
+    Config.from_file(file)?
+}
 
-    for link in file.quicklinks { config.links.push(Entry.new(.Link, link.name, link.url)) }
+priv fn Config.from_file(file: ConfigFile) -> Config fails { BadConfig } {
+    let config = Config { start_at_login: file.start_at_login ?? false }
+    let ids = Map.new<str, bool>()
+    for app in file.apps {
+        if app.id.trim().is_empty() { fail BadConfig { reason: "an app needs an ID" } }
+        if ids.contains(app.id) { fail BadConfig { reason: "duplicate ID ${app.id}" } }
+        ids.insert(app.id.clone(), true)
+    }
+    for link in file.quicklinks {
+        if !link.id.trim().is_empty() {
+            if ids.contains(link.id) { fail BadConfig { reason: "duplicate ID ${link.id}" } }
+            ids.insert(link.id.clone(), true)
+        }
+        config.links.push(Entry.new(.Link, link.name, link.url))
+    }
     for link in file.fallbacks {
         if !link.url.contains("{query}") {
             fail BadConfig { reason: "fallback ${link.name} needs {query} in its URL" }
