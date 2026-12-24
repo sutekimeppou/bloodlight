@@ -54,9 +54,6 @@ void bloodlight_attach(uint64_t host) {
         // The panel fades by itself; AppKit's own animation would run on top of that.
         g_panel.animationBehavior = NSWindowAnimationBehaviorNone;
         g_panel.alphaValue = 0;
-        // The host paints a square behind the panel, which would show at its round corners.
-        g_panel.contentView.layer.cornerRadius = 5;
-        g_panel.contentView.layer.masksToBounds = YES;
     }
     events = [BloodlightEvents new];
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:events
@@ -86,40 +83,26 @@ uint64_t bloodlight_display_name(const uint8_t *path, size_t len, uint8_t *out, 
     }
 }
 
-static int by_value(const void *a, const void *b) { return *(const uint8_t *)a - *(const uint8_t *)b; }
-
 void bloodlight_icon(const uint8_t *path, size_t len, uint8_t *out, size_t count) {
     @autoreleasepool {
-        size_t side = (size_t)sqrt((double)count);
+        size_t side = (size_t)sqrt(count / 4.0);
         // The path behind a link, or the icon would carry an alias arrow.
         NSString *file = string(path, len).stringByResolvingSymlinksInPath;
-        uint8_t *rgba = calloc(count, 4);
-        uint8_t *sorted = malloc(count);
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        CGContextRef context = CGBitmapContextCreate(rgba, side, side, 8, side * 4, space, (uint32_t)kCGImageAlphaPremultipliedLast);
+        CGContextRef context = CGBitmapContextCreate(out, side, side, 8, side * 4, space, (uint32_t)kCGImageAlphaPremultipliedLast);
         if (file && context) {
             NSRect rect = NSMakeRect(0, 0, side, side);
             CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
             CGContextDrawImage(context, rect, [[NSWorkspace.sharedWorkspace iconForFile:file] CGImageForProposedRect:&rect context:nil hints:nil]);
-            size_t shown = 0;
-            for (size_t i = 0; i < count; i++) {
-                const uint8_t *p = rgba + i * 4;
-                if (p[3] < 128) { out[i] = 0; continue; }
-                out[i] = (uint8_t)MIN(255, (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) * 255 / p[3]);
-                sorted[shown++] = out[i];
-            }
-            // Every icon gets the full range from dark to light, so they all read alike.
-            qsort(sorted, shown, 1, by_value);
-            double low = shown ? sorted[shown / 20] : 0;
-            double range = shown ? MAX(sorted[shown * 19 / 20] - low, 38) : 1;
-            for (size_t i = 0; i < count; i++) {
-                if (rgba[i * 4 + 3] >= 128) out[i] = (uint8_t)(1 + 254 * MAX(0, MIN(1, (out[i] - low) / range)));
+            // The UI host takes colors that are not multiplied by their alpha.
+            for (size_t i = 0; i < side * side * 4; i += 4) {
+                uint8_t alpha = out[i + 3];
+                if (alpha == 0 || alpha == 255) continue;
+                for (size_t c = 0; c < 3; c++) out[i + c] = (uint8_t)MIN(255, (out[i + c] * 255 + alpha / 2) / alpha);
             }
         }
         CGContextRelease(context);
         CGColorSpaceRelease(space);
-        free(sorted);
-        free(rgba);
     }
 }
 

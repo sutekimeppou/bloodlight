@@ -10,6 +10,8 @@ priv const ENTER: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.14, b
 priv const RESIZE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.17, bounce: 0.0 })
 /// The ink runs quickly to where it is going and settles slowly.
 priv const RUN: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.32, bounce: 0.0 })
+/// How far the ink runs past a name at the least, in points, to have room to fade out.
+priv const LEAST_INK: f32 = 48.0
 priv const KICK: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
 priv const EXIT: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.11, bounce: 0.0 })
 
@@ -35,17 +37,35 @@ pub enum Errand {
     Act(Action)
 }
 
+/// How the ink gets to where it belongs.
+@derive(Copy)
+pub enum Run {
+    /// From its least.
+    Fresh
+    /// From where it is, either way.
+    Anew
+    /// Only toward the moon, as letters are typed: a better match with a longer name would
+    /// otherwise pull it back.
+    On
+    /// Only away from the moon, as letters are deleted.
+    Back
+}
+
 pub struct Launcher {
     pub entries: Vec<Entry> = []
+    /// What the rows say of `entries`, in the same order.
+    pub labels: Vec<Label> = []
+    /// Whether the labels have yet to be fitted to their rows.
+    pub unfitted: bool = false
     pub hits: Vec<u64> = []
     /// Which bytes of each result's name the query matched.
     pub marks: Vec<Vec<u64>> = []
     pub selected: u64 = 0
     /// The first result in view.
     pub first: u64 = 0
-    /// Whether the query is the last one brought back, which typing replaces.
-    pub resumed: bool = false
     pub field: ui.TextField = ui.TextField {}
+    /// What is selected of the query, in bytes. The field itself only hears of some changes to it.
+    pub picked: ui.FieldSelection = ui.FieldSelection {}
     pub history: History = History {}
     pub config: Config = Config {}
     matcher: fuzzy.Matcher = fuzzy.Matcher.new(.Insensitive)
@@ -66,8 +86,8 @@ pub struct Launcher {
     /// The apps' icons by path, and the next entry to load one for.
     pub icons: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
     pub next_icon: u64 = 0
-    /// The icons and channels of the rows in view, and whether they have changed since.
-    pub rows_image: ui.ImageId = ui.ImageId.none()
+    /// The icons of the rows in view, and whether they have changed since.
+    pub icons_image: ui.ImageId = ui.ImageId.none()
     pub rows_due: bool = true
     pub moon: ui.ImageId = ui.ImageId.none()
     pub moon_h: u64 = 0
@@ -75,6 +95,8 @@ pub struct Launcher {
     pub moon_at: u64 = 0
     /// How far the ink has run: toward the moon, as more of the selected name is typed.
     pub fill: ui.motion.Track = ui.motion.Track.rest(0.0)
+    /// Set when the ink has somewhere new to run.
+    pub ink_due: Option<Run> = .None
     /// The selected row's place in the list, for the moon's light to follow.
     pub glide: ui.motion.Track = ui.motion.Track.rest(0.0)
     /// Jumps to 1 with each letter.
@@ -84,6 +106,23 @@ pub struct Launcher {
 }
 
 pub fn Launcher.query(s: Launcher) -> view str { std.text.trim_view(s.field.value) }
+
+/// Takes what is selected from what the window keeps of the field, which moves of the caret and the
+/// pointer only change there.
+pub fn Launcher.pick(mut s: Launcher, window: ui.engine.Ephemera) {
+    let ours = s.field.selection
+    let picked = ours
+    if window.preedit is .Some(_) {
+        // The field has to show what an input method is composing.
+        picked = ui.FieldSelection { anchor: ours.caret, caret: ours.caret }
+    } else if window.declared_selection is .Some(known) && known.text_rev == s.field.rev && known.anchor == ours.anchor && known.caret == ours.caret {
+        // Otherwise it has yet to hear of our own last change.
+        picked = if window.selection is .Some(at) { ui.FieldSelection { anchor: at.anchor.to_u64(), caret: at.head.to_u64() } } else { ui.FieldSelection {} }
+    }
+    if picked.anchor == s.picked.anchor && picked.caret == s.picked.caret { return }
+    s.picked = picked
+    s.changed = true
+}
 
 pub fn Launcher.is_searching(s: Launcher) -> bool { !s.query().is_empty() }
 
@@ -96,17 +135,18 @@ pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     s.changed = true
     match move msg {
         .Edit(change) => {
-            let was_searching = s.is_searching()
-            let old = s.field.value.clone()
-            let resumed = std.mem.replace(mut s.resumed, false)
-            if !(s.field.apply_change(change) is .Changed) { return }
-            if resumed {
-                let typed = if s.field.value.starts_with(old) { s.field.value[old.len()..].clone() } else { "" }
-                s.field.set(typed)
-            }
+            let was_empty = s.hits.is_empty()
+            let letters = s.query().char_count()
+            let changed = s.field.apply_change(change) is .Changed
+            s.picked = s.field.selection
+            if !changed { return }
             s.selected = 0
             s.search()
-            s.run_ink(s.is_searching() != was_searching)
+            s.run_ink(
+                if s.hits.is_empty() != was_empty { .Fresh }
+                else if s.query().char_count() < letters { .Back }
+                else { .On }
+            )
             if !s.still {
                 s.kick.snap(1.0)
                 s.kick.retarget(0.0, KICK, s.now)
@@ -142,13 +182,14 @@ pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn Launcher.show(mut s: Launcher, mut cmds: ui.Cmds<Msg>) {
     if s.open { return }
     let resume = s.closed_at != 0 && s.now - s.closed_at < RESUME_NS && s.is_searching()
-    s.resumed = resume
-    // Setting it again puts the caret at the end.
+    // Setting it again has the window take the selection even if it had moved its own.
     s.field.set(if resume { s.field.value.clone() } else { "" })
+    s.field.select_all()
     if !resume { s.selected = 0 }
+    s.picked = s.field.selection
     s.open = true
     s.search()
-    s.run_ink(true)
+    s.run_ink(.Fresh)
     s.height.snap(s.target_height())
     s.presence.retarget(1.0, ENTER, s.now)
     s.errands.push(.Show)
@@ -176,7 +217,7 @@ priv fn Launcher.launch(mut s: Launcher, at: u64) {
     let .Some(entry) = s.chosen(at) else { return }
     if !s.open { return }
     s.select(at)
-    s.run_ink(false)
+    s.run_ink(.Anew)
     s.close()
     // Gone at once, to not stand in the way of what opens.
     s.presence.snap(0.0)
@@ -189,12 +230,30 @@ pub fn Launcher.coverage(s: Launcher, at: u64) -> f32 {
     ui.clamp01(s.query().char_count().to_f32() / std.num.max<u64>(name, 1).to_f32())
 }
 
-/// Sends the ink to where it belongs now, from nothing if it is `fresh` to that place.
-pub fn Launcher.run_ink(mut s: Launcher, fresh: bool) {
-    let to: f32 = if !s.is_searching() { 1.0 } else if s.hits.is_empty() { 0.0 } else { s.coverage(s.selected) }
-    if fresh { s.fill.snap(0.0) }
+/// Has the ink run to where it belongs now, once the selected name has been measured.
+pub fn Launcher.run_ink(mut s: Launcher, how: Run) {
+    if !(s.ink_due is .Some(.Fresh)) { s.ink_due = .Some(how) }
+}
+
+/// Sends the ink on its way, given where on the panel the selected row's pill ends.
+pub fn Launcher.send_ink(mut s: Launcher, how: Run, end: f32) {
+    let y = (s.selected - s.first).to_f32() * ROW_H
+    let edge = moon_edge(LIST_Y + y + ROW_H * 0.5)
+    let least = if s.hits.is_empty() { 0.0 } else { ink_fill(end + LEAST_INK, edge) }
+    let to: f32 = if s.hits.is_empty() { 1.0 } else {
+        let own = ink_fill(end + (edge - end) * s.coverage(s.selected), edge)
+        let kept = match how {
+            .Fresh | .Anew => own
+            .On => std.num.max<f32>(own, s.fill.target())
+            .Back => std.num.min<f32>(own, s.fill.target())
+        }
+        ui.clamp01(std.num.max<f32>(kept, least))
+    }
+    let fresh = how is .Fresh
+    // A longer name than the last can already reach past the ink.
+    if fresh || s.fill.sample(s.now).x < least { s.fill.snap(ui.clamp01(least)) }
     s.fill.retarget(to, if s.still { .Snap } else { RUN }, s.now)
-    s.glide.retarget((s.selected - s.first).to_f32() * ROW_H, if fresh || s.still { .Snap } else { RUN }, s.now)
+    s.glide.retarget(y, if fresh || s.still { .Snap } else { RUN }, s.now)
 }
 
 /// Finds the results for the query. Keeps `selected` where it still fits.
@@ -219,12 +278,9 @@ pub fn Launcher.search(mut s: Launcher) {
         }
         for hit in found {
             s.hits.push(hit.entry)
-            // Up to where the name shows whole.
-            let shown = short(s.entries[hit.entry].name)
-            let kept = if shown == s.entries[hit.entry].name { shown.len() } else { shown.len() - "…".len() }
             let marks: Vec<u64> = []
             if s.matcher.match_indices(query, s.entries[hit.entry].name) is .Some(found) {
-                for at in found.positions { if at < kept { marks.push(at) } }
+                for at in found.positions { marks.push(at) }
             }
             s.marks.push(marks)
         }
@@ -243,6 +299,9 @@ priv struct Found { entry: u64, score: i64, usage: Usage }
 pub fn Launcher.replace_entries(mut s: Launcher, move entries: Vec<Entry>) {
     let kept = s.chosen(s.selected)
     s.entries = move entries
+    s.labels.clear()
+    for entry in s.entries { s.labels.push(Label.new(entry)) }
+    s.unfitted = true
     s.next_icon = 0
     s.search()
     if kept is .Some(entry) {
@@ -261,12 +320,12 @@ priv fn Launcher.step(mut s: Launcher, forward: bool) {
     let n = s.hits.len()
     if n == 0 { return }
     s.select(if forward { (s.selected + 1) % n } else { (s.selected + n - 1) % n })
-    s.run_ink(false)
+    s.run_ink(.Anew)
 }
 
 /// The results always get the same room, so the moon shows whole and nothing jumps.
 pub fn Launcher.target_height(s: Launcher) -> f32 {
-    if s.is_searching() { LIST_Y + ROWS.to_f32() * ROW_H + LIST_PAD } else { BAR_H }
+    if !s.hits.is_empty() { LIST_Y + ROWS.to_f32() * ROW_H + LIST_PAD } else { BAR_H }
 }
 
 /// Whether something is on its way that needs every frame the display can show. The drift of the

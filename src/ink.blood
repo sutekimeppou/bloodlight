@@ -1,16 +1,15 @@
-/// The ink: a slow, marbled liquid printed as dots, one to a point. It runs from the selected
-/// name to the moon.
+/// The ink: a slow, marbled liquid printed as dots, one to a point. It runs out of the selected
+/// row's pill to the moon.
 namespace bloodlight
 
-pub const TAG_X: f32 = 43.0
-priv const TAG_H: u64 = 26
-/// The meter beside the tag is thinner than it by this much above and below.
-priv const METER_INSET: u64 = 5
 // Pixels as the image takes them, with red in the lowest byte.
 priv const RED: u32 = 0xff3a1fdc
 priv const WET: u32 = 0xff7668f4
 priv const DARK: u32 = 0xff0a0a0a
-priv const HATCH: u32 = 0xff303030
+/// How far from the pill the ink thins out from solid to liquid.
+priv const THIN: f32 = 90.0
+/// The furthest a wave carries the tip past where the ink has run to.
+priv const WAVE: f32 = 6.0
 
 /// Where the ink lies on the panel, in points, and the image that shows it.
 @derive(Copy)
@@ -27,30 +26,46 @@ pub struct Sheet {
 pub struct Print {
     /// Seconds, for the drift.
     pub time: f32
-    /// How far the ink has run, from 0 to 1.
+    /// How far the ink has run, from 0 at the left of the pill to 1 at the moon.
     pub fill: f32
     /// Fades from 1 after each letter.
     pub kick: f32
-    /// The top of the tag behind the selected name, and where it ends.
+    /// The top of the pill, and where the ink leaves it.
     pub y: u64
-    pub end: f32
-    /// Whether a channel leads from it to the moon.
-    pub runs: bool
+    pub end: u64
 }
 
-/// Prints on a sheet `width` points wide, and gives its pixels, two to a point.
-pub fn Print.paint(p: Print, mut sheet: Sheet, width: u64) -> Vec<u8> {
-    sheet.x = 0
+/// How far along the ink is with its tip at `x`, on a row that meets the moon at `edge`. It does
+/// not depend on the name, so the tip stays put when another name takes the row.
+pub fn ink_fill(x: f32, edge: f32) -> f32 { (x - LIST_PAD) / (edge - LIST_PAD) }
+
+/// Where that puts the tip.
+priv fn ink_tip(fill: f32, edge: f32) -> f32 { LIST_PAD + (edge - LIST_PAD) * fill }
+
+/// From 0 to 1 as the ink stops short of the moon.
+priv fn ink_short(fill: f32) -> f32 { ui.clamp01((1.0 - fill) * 12.0) }
+
+/// Where the ink ends in a row of its sheet. Short of the moon it is as round as the pill began.
+priv fn ink_front(fill: f32, edge: f32, row: u64) -> f32 {
+    let half = ROW_H * 0.5
+    let off = (row.to_f32() + 0.5 - half) / half
+    ink_tip(fill, edge) - half * (1.0 - std.f32.sqrt(ui.nonneg_f32(1.0 - off * off))) * ink_short(fill)
+}
+
+/// Prints on a sheet as wide as the ink can reach, and gives its pixels, two to a point.
+pub fn Print.paint(p: Print, mut sheet: Sheet) -> Vec<u8> {
+    sheet.x = p.end
     sheet.y = p.y
-    sheet.w = width
-    sheet.h = TAG_H
+    sheet.h = ROW_H.to_u64()
+    let right = std.num.max<f32>(moon_edge(p.y.to_f32()), moon_edge((p.y + sheet.h).to_f32()))
+    sheet.w = ui.nonneg_f32(ink_tip(p.fill, right) - p.end.to_f32()).to_u64() + WAVE.to_u64()
     let field = Field.new(sheet, p.time)
     let pixels: Vec<u8> = []
     pixels.reserve(sheet.w * sheet.h * 16)
     let line: Vec<u32> = []
     for y in 0..sheet.h {
         line.clear()
-        for x in 0..sheet.w { line.push(p.dot(x.to_f32(), y, field.at(x, y))) }
+        for x in 0..sheet.w { line.push(p.dot((sheet.x + x).to_f32(), y, field.at(x, y))) }
         for _ in 0..2 { for dot in line { pixels.push_u32_le(dot); pixels.push_u32_le(dot) } }
     }
     pixels
@@ -59,32 +74,29 @@ pub fn Print.paint(p: Print, mut sheet: Sheet, width: u64) -> Vec<u8> {
 /// How strong ink has to be to print a dot at a point: interleaved gradient noise.
 pub fn screen_at(x: f32, y: f32) -> f32 { std.f32.fract(52.982919 * std.f32.fract(0.06711056 * x + 0.00583715 * y)) }
 
-/// The dot at `x` in a row of the tag, given how bright the liquid is there. 0 is clear.
+/// The dot at `x` in a row of the sheet, given how bright the liquid is there. 0 is clear.
 priv fn Print.dot(p: Print, x: f32, row: u64, light: f32) -> u32 {
     let panel_y = (p.y + row).to_f32()
-    let screen = screen_at(x, panel_y)
-    let y = row.to_f32()
-    let end = p.end
-    if x < end + 2.0 {
-        // The tag's edges are worn: here and there a stretch stands out.
-        let above = worn(x / 7.0, 1.0)
-        let below = worn(x / 9.0, 2.0)
-        let side = worn(y / 5.0, 3.0)
-        let inside = y >= above && y < TAG_H.to_f32() - below && x >= TAG_X + side && x < end + 2.0 - side
-        if inside { return if hash(x, y) > 0.996 { DARK } else { RED } }
-    }
+    let start = p.end.to_f32()
     let right = moon_edge(panel_y)
-    if !p.runs || x < end + 6.0 || x >= right || row < METER_INSET || row >= TAG_H - METER_INSET { return 0 }
-    // The front of the ink is liquid too.
-    let start = end + 6.0
-    let tip = start + (right - start) * p.fill + (std.f32.sin(y * 0.55 + p.time * 4.0) * 2.0 + (light - 0.5) * 5.0) * ui.clamp01((1.0 - p.fill) * 12.0)
-    if x >= tip { return if (x.to_u64() + row) % 6 == 0 { HATCH } else { 0 } }
-    let front = ui.clamp01(1.0 - (tip - x) / 70.0)
-    if 0.44 + 0.6 * light + 0.28 * front + 0.4 * p.kick <= screen { return 0 }
+    if x >= right { return 0 }
+    let short = ink_short(p.fill)
+    let wave = std.f32.sin(row.to_f32() * 0.55 + p.time * 4.0) * 2.0 + (light - 0.5) * 5.0
+    let tip = ink_front(p.fill, right, row) + wave * short
+    if x >= tip { return 0 }
+    let screen = screen_at(x, panel_y)
+    // It leaves the pill as solid and as red as the pill is, however little room it has to thin
+    // out in, or the pill would show where it ends.
+    let room = std.num.max<f32>(tip - start, 1.0)
+    let thin = std.num.min<f32>(THIN, room)
+    // Sooner where the liquid is dark, so that it does not start in a line.
+    let run = ease(ui.clamp01((x - start - light * thin * 0.5) / thin))
+    let fade = 1.0 - short * (1.0 - ease(ui.clamp01((tip - x) / std.num.min<f32>(40.0, room))))
+    if (1.02 - run * (0.62 - 0.6 * light)) * fade <= screen { return 0 }
+    // A letter only changes the color: more dots would look like the ink had moved.
+    let front = ui.clamp01(1.0 - (tip - x) / 70.0) * ease(ui.clamp01((x - start) / 40.0))
     if p.kick * front > std.f32.fract(screen + 0.417) { WET } else { RED }
 }
-
-priv fn worn(at: f32, seed: f32) -> f32 { if hash(std.f32.floor(at), seed) > 0.72 { 0.0 } else { 1.0 } }
 
 /// The liquid's brightness, worked out at every fourth point across and second down, and
 /// blended between.

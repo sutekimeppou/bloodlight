@@ -3,12 +3,17 @@
 namespace bloodlight
 
 /// Its middle on the panel and its radius, in points.
-priv const MOON_X: f32 = 600.0
-priv const MOON_Y: f32 = 196.0
-priv const MOON_R: f32 = 182.0
+priv const MOON_X: f32 = 640.0
+priv const MOON_Y: f32 = 216.0
+priv const MOON_R: f32 = 200.0
 /// The strip of the panel its image covers, in points.
-pub const SKY_X: u64 = 350
-pub const SKY_W: u64 = 290
+pub const SKY_X: u64 = 370
+pub const SKY_W: u64 = 310
+
+/// How fast the halo drifts, in points a second.
+priv const HALO_SPEED: f32 = 10.0
+/// Beyond this many times the moon's radius it is too faint to print.
+priv const HALO_REACH: f32 = 1.45
 
 pub const BONE: u32 = 0xffecf3ff
 
@@ -20,6 +25,8 @@ pub struct MoonLight {
     pub phase: f32
     /// How brightly the ink glows where it lands, from 0 to 1.
     pub landed: f32
+    /// The top of the row that the ink runs along, `phase` of the way, if it runs at all.
+    pub ink_y: Option<u64> = .None
 }
 
 /// Where the moon's left edge is at height `y`.
@@ -71,36 +78,107 @@ pub fn paint_sky(light: MoonLight, time: f32, height: u64) -> Vec<u8> {
         let at = Vec3 { x: p.x * moon.c + p.z * moon.s, y: p.y, z: p.z * moon.c - p.x * moon.s }
         if at.z > -0.3 { near.push(Crater { at, size: crater.size }) }
     }
-    let pixels: Vec<u8> = []
-    pixels.reserve(SKY_W * height * 16)
-    let line: Vec<u32> = []
+    let plains = Plains.new(moon, height)
+    let halo = Halo { glow: 0.16 + 0.3 * light.phase, source, time }
+    let pixels = std.bytes.Bytes.with_capacity(SKY_W * height * 16)
+    let line = std.bytes.Bytes.with_capacity(SKY_W * 8)
     for row in 0..height {
         line.clear()
         // Few craters cross any one row.
         let y = (row.to_f32() + 0.5 - MOON_Y) / MOON_R
         let crossing: Vec<Crater> = []
         for crater in near { if std.f32.abs(crater.at.y - y) < crater.size * 1.3 { crossing.push(crater) } }
-        for col in SKY_X..SKY_X + SKY_W { line.push(moon.dot(crossing, col.to_f32(), row.to_f32())) }
-        for _ in 0..2 { for dot in line { pixels.push_u32_le(dot); pixels.push_u32_le(dot) } }
+        let drift = halo.drift(row)
+        // The halo keeps off the ink, or its dots would show between the ink's and flicker.
+        let inked: f32 = if light.ink_y is .Some(top) && row >= top && row < top + ROW_H.to_u64() { ink_front(light.phase, moon_edge(row.to_f32()), row - top) } else { 0.0 }
+        // The last dot of the halo, which is two pixels wide.
+        let last: f32 = -1.0
+        let ink: u32 = 0
+        for col in 0..SKY_W {
+            let x = ((SKY_X + col).to_f32() + 0.5 - MOON_X) / MOON_R
+            if x * x + y * y < 1.0 {
+                let dot = moon.dot(crossing, x, y, screen_at((SKY_X + col).to_f32(), row.to_f32()), plains.at(col, row))
+                line.push_u32_le(dot)
+                line.push_u32_le(dot)
+                continue
+            }
+            if (SKY_X + col).to_f32() < inked {
+                line.push_u32_le(0)
+                line.push_u32_le(0)
+                continue
+            }
+            for half in 0..2 {
+                let dot = std.f32.floor((((SKY_X + col) * 2 + half).to_f32() + drift) * 0.5)
+                if dot != last { last = dot; ink = halo.dot(dot, drift, y, row.to_f32()) }
+                line.push_u32_le(ink)
+            }
+        }
+        for _ in 0..2 { pixels.push_bytes(line.view_of()) }
     }
-    pixels
+    pixels.into_vec()
 }
 
+/// The lit side's glow in the sky, which drifts into the moon as the stars do.
+priv struct Halo { glow: f32, source: Vec3, time: f32 }
+
+/// How many pixels the dots of a row are to the right of where they started, less a round number.
+/// The rows take each step at a time of their own, since all at once it would jerk.
+priv fn Halo.drift(h: Halo, row: u64) -> f32 {
+    // `time` starts over at 1000. The dots must not have a negative place, or all would print.
+    std.f32.floor((1000.0 - h.time) * HALO_SPEED * 2.0 + hash(row.to_f32(), 31.0))
+}
+
+priv fn Halo.dot(h: Halo, dot: f32, drift: f32, y: f32, row: f32) -> u32 {
+    let x = (dot - drift * 0.5 + 0.5 - MOON_X) / MOON_R
+    let toward = ui.nonneg_f32(x * h.source.x + y * h.source.y)
+    let square = x * x + y * y
+    // Too far out, or on the dark side.
+    if square > HALO_REACH * HALO_REACH || toward == 0.0 { return 0 }
+    let far = std.f32.sqrt(square)
+    let glow = std.f32.exp((1.0 - far) * 9.0) * toward * toward / square * h.glow
+    let screen = screen_at(dot, row) + 0.02
+    // Too faint for a dot even where it is thickest.
+    if glow * 1.65 <= screen { return 0 }
+    let thick = 0.35 + 1.3 * noise(dot / 26.0, row / 18.0 + h.time * 0.25)
+    if glow * thick > screen { RED } else { 0 }
+}
+
+/// The darker plains, fixed to the ground as it turns. They are worked out at every fourth point
+/// and blended between.
+priv struct Plains { across: u64, lights: Vec<f32> }
+
+priv fn Plains.new(m: Moon, height: u64) -> Plains {
+    let across = SKY_W / 4 + 2
+    let lights: Vec<f32> = []
+    lights.reserve(across * (height / 4 + 2))
+    for row in 0..height / 4 + 2 {
+        let y = ((row * 4).to_f32() + 0.5 - MOON_Y) / MOON_R
+        for col in 0..across {
+            let x = ((SKY_X + col * 4).to_f32() + 0.5 - MOON_X) / MOON_R
+            let z = std.f32.sqrt(ui.nonneg_f32(1.0 - x * x - y * y))
+            let gx = x * m.c - z * m.s
+            let gz = x * m.s + z * m.c
+            lights.push(noise(gx * 2.3 + gz * 1.1 + 4.0, y * 2.6 + gz * 0.8 + 9.0) * 0.7 + noise(gx * 6.1 + 2.0, y * 6.7 + gz * 3.0) * 0.3)
+        }
+    }
+    Plains { across, lights }
+}
+
+priv fn Plains.at(p: Plains, x: u64, y: u64) -> f32 {
+    let i = y / 4 * p.across + x / 4
+    let u = (x % 4).to_f32() * 0.25
+    let v = (y % 4).to_f32() * 0.25
+    let above = p.lights[i] + (p.lights[i + 1] - p.lights[i]) * u
+    let below = p.lights[i + p.across] + (p.lights[i + p.across + 1] - p.lights[i + p.across]) * u
+    above + (below - above) * v
+}
+
+@derive(Copy)
 priv struct Moon { light: MoonLight, source: Vec3, sun: Vec3, c: f32, s: f32 }
 
-priv fn Moon.dot(m: Moon, craters: Vec<Crater>, px: f32, py: f32) -> u32 {
-    let x = (px + 0.5 - MOON_X) / MOON_R
-    let y = (py + 0.5 - MOON_Y) / MOON_R
-    let rim = x * x + y * y
-    let screen = screen_at(px, py)
-    if rim >= 1.0 {
-        // The lit side glows a little into the sky.
-        let far = std.f32.sqrt(rim)
-        let toward = ui.nonneg_f32((x * m.source.x + y * m.source.y) / far)
-        let glow = std.f32.exp((1.0 - far) * 9.0) * toward * toward * (0.16 + 0.3 * m.light.phase)
-        return if glow > screen + 0.02 { RED } else { 0 }
-    }
-    let at = Vec3 { x, y, z: std.f32.sqrt(1.0 - rim) }
+/// The dot at a place on the ball, given what the screen asks for and how light the plains are.
+priv fn Moon.dot(m: Moon, craters: Vec<Crater>, x: f32, y: f32, screen: f32, plains: f32) -> u32 {
+    let at = Vec3 { x, y, z: std.f32.sqrt(1.0 - x * x - y * y) }
     if at.dot(m.sun) < -0.5 { return if screen < 0.02 { RED } else { DARK } }
     // A crater's wall leans in toward its middle, and its rim leans out.
     let face = at
@@ -117,13 +195,9 @@ priv fn Moon.dot(m: Moon, craters: Vec<Crater>, px: f32, py: f32) -> u32 {
         face = Vec3 { x: face.x + dx * by, y: face.y + dy * by, z: face.z + dz * by }
         if far < 0.9 { floor = 0.14 }
     }
-    // Darker plains, fixed to the ground as it turns.
-    let gx = at.x * m.c - at.z * m.s
-    let gz = at.x * m.s + at.z * m.c
-    let plains = noise(gx * 2.3 + gz * 1.1 + 4.0, at.y * 2.6 + gz * 0.8 + 9.0) * 0.7 + noise(gx * 6.1 + 2.0, at.y * 6.7 + gz * 3.0) * 0.3
     let lit = ui.clamp01(face.unit().dot(m.sun) * 1.25 + 0.05) * (0.55 + 0.6 * plains - floor)
     let dx = x - m.source.x
     let dy = y - m.source.y
-    let landed = m.light.landed * std.f32.exp(-(dx * dx + dy * dy) * 14.0)
+    let landed = if m.light.landed > 0.0 { m.light.landed * std.f32.exp(-(dx * dx + dy * dy) * 14.0) } else { 0.0 }
     if lit * 1.7 + landed * 0.9 - 1.0 > screen { BONE } else if lit * 1.35 + landed + 0.02 > screen { RED } else { DARK }
 }

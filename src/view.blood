@@ -1,42 +1,57 @@
-/// The panel: a search field, and under it the results with a moon beside them and ink running to it from the selected one.
+/// The panel: a search field, and under it the results with a moon beside them and ink running to it
+/// from the selected one. Its glass, names and icons are the system's; the rest is Blood's.
 namespace bloodlight
 
-pub const WIDTH: f32 = 640.0
-pub const BAR_H: f32 = 52.0
-pub const ROW_H: f32 = 36.0
-pub const LIST_PAD: f32 = 7.0
+pub const WIDTH: f32 = 680.0
+pub const BAR_H: f32 = 56.0
+pub const ROW_H: f32 = 40.0
+pub const LIST_PAD: f32 = 8.0
 /// Where the first row starts.
 pub const LIST_Y: f32 = BAR_H + 1.0 + LIST_PAD
-/// Between an icon and its name.
-priv const ROW_GAP: f32 = 11.0
-pub const RADIUS: f32 = 5.0
+/// Half the field's height, so the empty panel is a capsule. A row's pill is a capsule too, which
+/// leaves the same gap to the panel all the way round a corner.
+priv const RADIUS: f32 = BAR_H * 0.5
 
+/// Where the icons start on the panel, and the drop over them.
+priv const ICON_X: f32 = 16.0
+priv const ICON_GAP: f32 = 8.0
 /// Where the query and the names both start.
-priv const TEXT_X: f32 = 50.0
-priv const QUERY_SIZE: f32 = 17.0
-priv const NAME_SIZE: f32 = 14.0
-priv const DETAIL_SIZE: f32 = 12.5
-priv const DETAIL_GAP: f32 = 12.0
-/// The most letters a row has room for before the moon, a name and its detail together.
-priv const MAX_LETTERS: u64 = 38
+priv const TEXT_X: f32 = ICON_X + ICON + ICON_GAP
+priv const QUERY_SIZE: f32 = 21.0
+priv const QUERY_W: f32 = WIDTH - TEXT_X - 20.0
+priv const QUERY_H: f32 = 24.0
+priv const NAME_SIZE: f32 = 15.0
+priv const DETAIL_SIZE: f32 = 12.0
+priv const DETAIL_GAP: f32 = 10.0
+/// How much a row has room for, a name and its detail together, with some left for the ink before
+/// the moon.
+priv const NAME_W: f32 = 320.0
 
-/// The page: near black, with type in a few greys and one red.
+/// Type in white of a few strengths, for the glass to show through, and one red.
 pub const RED_INK: u32 = 0xdc1f3a
 priv const PAGE: u32 = 0x0a0a0a
-priv const TEXT: u32 = 0xdedede
+priv const WHITE: u32 = 0xffffff
 /// A letter the query matched.
-priv const HIT: u32 = 0xff4258
-priv const QUIET: u32 = 0x7a7a7a
-priv const RULE: u32 = 0x262626
+priv const HIT: u32 = 0xff5a6c
 
-/// OpenMono Kinky, which the bundle carries.
+/// OpenMono Kinky, which the bundle carries, for what Bloodlight says and what is typed to it.
+/// The names of apps are in the system's own font.
 pub const FACE_TEXT: u8 = ui.FACE_USER
-pub const FACE_TAG: u8 = ui.FACE_USER + 1
+priv const FACE_NAME: u8 = ui.FACE_REGULAR
+
+/// The glass behind everything, dark enough for white type over any wallpaper.
+pub fn glass() -> ui.GlassKnobs {
+    ui.GlassKnobs { tint_rgb: PAGE, tint_alpha: 0.6, ..ui.GlassKnobs.glass(.Regular, RADIUS) }
+}
+
+priv fn white(strength: f32) -> ui.Color { ui.Color.from_rgb(WHITE, strength) }
+priv fn text() -> ui.Color { white(0.92) }
+priv fn quiet() -> ui.Color { white(0.5) }
 
 priv fn rgb(color: u32) -> ui.Color { ui.Color.from_rgb(color, 1.0) }
 
-priv fn styled(mut v: ui.View<Msg>, size: f32, face: u8, color: u32) -> ui.StyleId {
-    v.style(ui.Style { pad: ui.Insets.zero(), color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
+priv fn styled(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { pad: ui.Insets.zero(), color: .Some(color), font: ui.Font.sized(size, face) })
 }
 
 /// Seconds, for whatever drifts.
@@ -44,100 +59,114 @@ pub fn Launcher.time(s: Launcher) -> f32 {
     if s.still { 0.0 } else { ((s.now % 1_000_000_000_000).to_f64() / 1.0e9).to_f32() }
 }
 
-/// What the ink shows now. The host measures the text the tag has to fit.
+/// Where the pill around the selected name ends, which the host measures.
+pub fn Launcher.pill_end(s: Launcher, w: ui.Window) -> f32 needs { ui.WindowHost } {
+    let wide = if s.selected < s.hits.len() { name_width(w, s.labels[s.hits[s.selected]].name) } else { 0.0 }
+    std.f32.floor(TEXT_X + wide + 10.0)
+}
+
+/// The top of the selected row on the panel.
+priv fn Launcher.ink_y(s: Launcher) -> u64 { (LIST_Y + (s.selected - s.first).to_f32() * ROW_H).to_u64() }
+
+/// What the ink shows now.
 pub fn Launcher.print(s: Launcher, w: ui.Window) -> Print needs { ui.WindowHost } {
     Print {
         time: s.time()
         fill: ui.clamp01(s.fill.sample(s.now).x)
         kick: ui.clamp01(s.kick.sample(s.now).x)
-        y: (LIST_Y + (s.selected - s.first).to_f32() * ROW_H + 5.0).to_u64()
-        end: TEXT_X + w.measure_text(s.tag_label(), NAME_SIZE, FACE_TAG, "") + 5.0
-        runs: !s.hits.is_empty()
+        y: s.ink_y()
+        end: s.pill_end(w).to_u64()
     }
-}
-
-/// Where the text of each row in view ends, with some room after it.
-pub fn Launcher.text_ends(s: Launcher, w: ui.Window) -> Vec<f32> needs { ui.WindowHost } {
-    let ends: Vec<f32> = []
-    for at in s.first..std.num.min<u64>(s.first + ROWS, s.hits.len()) {
-        let entry: view Entry = s.entries[s.hits[at]]
-        let detail = if entry.short_detail().is_empty() { 0.0 } else { DETAIL_GAP + w.measure_text(entry.short_detail(), DETAIL_SIZE, FACE_TEXT, "") }
-        ends.push(TEXT_X + w.measure_text(short(entry.name), NAME_SIZE, FACE_TEXT, "") + detail + 11.0)
-    }
-    ends
 }
 
 /// How the moon looks now. It is lit from where the ink lands on it, more fully the further the
 /// ink has come. Over the empty field it is lit from above.
 pub fn Launcher.moon_light(s: Launcher) -> MoonLight {
     let fill = ui.clamp01(s.fill.sample(s.now).x)
-    if !s.is_searching() { return MoonLight { from: 40.0, phase: 0.55 * fill, landed: 0.0 } }
+    if s.hits.is_empty() { return MoonLight { from: 40.0, phase: 0.55 * fill, landed: 0.0 } }
     MoonLight {
         from: LIST_Y + s.glide.sample(s.now).x + ROW_H * 0.5
         phase: fill
         landed: ui.clamp01((fill - 0.8) / 0.2) * (0.6 + 0.4 * ui.clamp01(s.kick.sample(s.now).x))
+        ink_y: .Some(s.ink_y())
     }
 }
 
-/// A name cut to what its row has room for.
-pub fn short(name: str) -> str {
-    if name.char_count() <= MAX_LETTERS { return name.clone() }
-    let cut = ""
-    let room = MAX_LETTERS - 1
-    for c in name.chars() {
-        if room == 0 { break }
-        room -= 1
-        cut.push_char(c)
+/// What a row says of an entry.
+pub struct Label {
+    /// Cut to what the row has room for.
+    pub name: str
+    /// How much of `name` is the entry's own, without the ellipsis.
+    pub whole: u64
+    /// Empty where there is no room for all of it.
+    pub detail: str
+}
+
+pub fn Label.new(entry: Entry) -> Label { Label { name: entry.name.clone(), whole: entry.name.len(), detail: "" } }
+
+/// Fits the labels to their rows, which takes a window to measure them.
+pub fn Launcher.fit_labels(mut s: Launcher, w: ui.Window) needs { ui.WindowHost } {
+    s.labels.clear()
+    for entry in s.entries {
+        let label = Label.new(entry)
+        let wide = name_width(w, entry.name)
+        if wide > NAME_W {
+            label.whole = 0
+            while label.whole < entry.name.len() {
+                let next = entry.name.next_grapheme(label.whole)
+                if name_width(w, "${entry.name[0..next]}…") > NAME_W { break }
+                label.whole = next
+            }
+            label.name = "${entry.name[0..label.whole]}…"
+        } else if wide + DETAIL_GAP + w.measure_text(entry.detail, DETAIL_SIZE, FACE_TEXT, "") <= NAME_W {
+            label.detail = entry.detail.clone()
+        }
+        s.labels.push(move label)
     }
-    "$cut…"
+    s.unfitted = false
 }
 
-/// What to show after the name, where there is room for all of it.
-priv fn Entry.short_detail(entry: Entry) -> view str {
-    if entry.name.char_count() + entry.detail.char_count() < MAX_LETTERS { entry.detail } else { "" }
-}
-
-/// The words on the tag: the selected name, or that there is none.
-priv fn Launcher.tag_label(s: Launcher) -> str {
-    if s.selected < s.hits.len() { std.text.upper(short(s.entries[s.hits[s.selected]].name)) } else { "BLED DRY" }
-}
+priv fn name_width(w: ui.Window, name: str) -> f32 needs { ui.WindowHost } { w.measure_text(name, NAME_SIZE, FACE_NAME, "") }
 
 pub fn draw(_id: ui.app.Main, s: Launcher, mut v: ui.View<Msg>) {
     let height = s.height.sample(s.now).x
-    let root = v.style(ui.Style { radius: RADIUS, clip_children: true, bg: .Some(rgb(PAGE)), border: .Some(rgb(RULE)), border_w: 1.0 })
+    let root = v.style(ui.Style { radius: RADIUS, squircle: true, clip_children: true })
     keys(s, mut v)
     v.stack("root", ui.Box { style: root, w: .Fixed(WIDTH), h: .Fixed(height) }) { mut v =>
         v.canvas("stars", ui.Size { w: WIDTH, h: height }) { c, _ => paint_stars(mut c, s.time()) }
         if s.is_rushing() { v.canvas("clock", ui.Size { w: 1.0, h: 1.0 }) { c, _ => keep_ticking(mut c) } }
-        if s.is_searching() {
-            let rule = v.style(ui.Style { bg: .Some(rgb(RULE)) })
-            v.col("line-at", ui.Box { pad: ui.Insets { top: BAR_H } }) { mut v => v.rect("line", ui.Box { style: rule, w: .Fixed(WIDTH), h: .Fixed(1.0) }) }
+        if !s.hits.is_empty() {
+            let rule = v.style(ui.Style { bg: .Some(white(0.025)) })
+            v.col("line-at", ui.Box { pad: ui.Insets { left: ICON_X, top: BAR_H } }) { mut v => v.rect("line", ui.Box { style: rule, w: .Fixed(WIDTH - ICON_X * 2.0), h: .Fixed(1.0) }) }
         }
         if !s.moon.is_none() {
             v.col("moon-at", ui.Box { pad: ui.Insets { left: SKY_X.to_f32() } }) { mut v =>
                 v.image("moon", ui.Size { w: SKY_W.to_f32(), h: s.moon_h.to_f32() }, s.moon)
             }
         }
-        if s.is_searching() && !s.sheet.image.is_none() {
+        if !s.hits.is_empty() && !s.sheet.image.is_none() {
+            pill(s, mut v)
             v.col("ink-at", ui.Box { pad: ui.Insets { left: s.sheet.x.to_f32(), top: s.sheet.y.to_f32() } }) { mut v =>
                 v.image("ink", ui.Size { w: s.sheet.w.to_f32(), h: s.sheet.h.to_f32() }, s.sheet.image)
             }
         }
-        if s.is_searching() {
-            v.col("rows-at", ui.Box { pad: ui.Insets { top: LIST_Y } }) { mut v =>
-                v.image("rows", ui.Size { w: ROWS_W.to_f32(), h: ROWS.to_f32() * ROW_H }, s.rows_image)
+        if !s.hits.is_empty() {
+            v.col("icons-at", ui.Box { pad: ui.Insets { left: ICON_X, top: LIST_Y } }) { mut v =>
+                v.image("icons", ui.Size { w: ICON, h: ROWS.to_f32() * ROW_H }, s.icons_image)
             }
             results(s, mut v)
         }
-        if s.resumed {
-            // The query that typing will replace.
-            let tag = v.style(ui.Style { bg: .Some(rgb(RED_INK)) })
-            let wide = v.measure_text(s.field.value, ui.Font.sized(QUERY_SIZE, FACE_TEXT))
-            v.col("resumed-at", ui.Box { pad: ui.Insets { left: TEXT_X - 5.0, top: 14.0 } }) { mut v =>
-                v.rect("resumed", ui.Box { style: tag, w: .Fixed(wide + 10.0), h: .Fixed(BAR_H - 28.0) })
-            }
-        }
+        if s.has_picked() { selection(s, mut v) }
         search_bar(s, mut v)
+    }
+}
+
+/// The solid part of the selection, which the ink runs out of.
+priv fn pill(s: Launcher, mut v: ui.View<Msg>) {
+    let round = ROW_H * 0.5
+    let solid = v.style(ui.Style { bg: .Some(rgb(RED_INK)), radii: .Some(ui.CornerRadii.new(round, 0.0, 0.0, round)) })
+    v.col("pill-at", ui.Box { pad: ui.Insets { left: LIST_PAD, top: s.sheet.y.to_f32() } }) { mut v =>
+        v.rect("pill", ui.Box { style: solid, w: .Fixed(s.sheet.x.to_f32() - LIST_PAD), h: .Fixed(ROW_H) })
     }
 }
 
@@ -174,30 +203,63 @@ priv fn search_bar(s: Launcher, mut v: ui.View<Msg>) {
         hover_bg: .Some(ui.Color.clear())
         pressed_bg: .Some(ui.Color.clear())
         border: .Some(ui.Color.clear())
-        color: .Some(rgb(if s.resumed { PAGE } else if s.field.value.is_empty() { QUIET } else { TEXT }))
+        // `selection` draws the query while some of it is selected, since the field would do that
+        // in blue. It still has to take the keys and the pointer, so it can't be quite clear.
+        opacity: if s.has_picked() { 0.001 } else { 1.0 }
+        color: .Some(if s.field.value.is_empty() { quiet() } else { text() })
         caret_ink: .Some(rgb(RED_INK))
         font: ui.Font.sized(QUERY_SIZE, FACE_TEXT)
     })
-    v.row("bar", ui.Box { h: .Fixed(BAR_H), gap: TEXT_X - 39.0, align: .Center, pad: ui.Insets { left: 17.0, right: 20.0 } }) { mut v =>
-        v.system_symbol("drop", "drop.fill", 22.0, 17.0, 1, .Color { color: rgb(RED_INK) })
-        v.text_field("query", "search", s.field, ui.FieldSpec { style: text, h: .Fixed(22.0) }) { move change => Msg.Edit(move change) }
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), gap: ICON_GAP, align: .Center, pad: ui.Insets { left: ICON_X, right: WIDTH - TEXT_X - QUERY_W } }) { mut v =>
+        v.system_symbol("drop", "drop.fill", ICON, 20.0, 1, .Color { color: rgb(RED_INK) })
+        v.text_field("query", "Search", s.field, ui.FieldSpec { style: text, h: .Fixed(QUERY_H) }) { move change => Msg.Edit(move change) }
+    }
+}
+
+priv fn Launcher.has_picked(s: Launcher) -> bool { !s.picked.empty() && s.picked.end() <= s.field.value.len() }
+
+/// The query with what is selected of it in blood, just where the field would draw them.
+priv fn selection(s: Launcher, mut v: ui.View<Msg>) {
+    let font = ui.Font.sized(QUERY_SIZE, FACE_TEXT)
+    let query: view str = s.field.value
+    // A query too long for the field is scrolled by as much as the field does it: to have the
+    // moving end of the selection in view, and a little past it.
+    let room = QUERY_W - 1.5
+    let over = ui.nonneg_f32(v.measure_text(query, font) - room)
+    let hidden = if over == 0.0 { 0.0 } else {
+        std.num.min<f32>(ui.nonneg_f32(v.measure_text(query[0..s.picked.caret], font) - room + 14.0), over)
+    }
+    // Only whole letters, as text can't be cut off partway.
+    let first: u64 = 0
+    let last = query.len()
+    let left: f32 = 0.0
+    if over > 0.0 {
+        let at: u64 = 0
+        first = last
+        while at < query.len() {
+            let x = v.measure_text(query[0..at], font) - hidden
+            if x >= 0.0 && first == query.len() { first = at; left = x }
+            let next = query.next_grapheme(at)
+            if v.measure_text(query[0..next], font) - hidden > QUERY_W { last = at; break }
+            at = next
+        }
+    }
+    let from = ui.nonneg_f32(v.measure_text(query[0..s.picked.start()], font) - hidden)
+    let to = std.num.min<f32>(v.measure_text(query[0..s.picked.end()], font) - hidden, QUERY_W)
+    let mark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RED_INK, 0.6)), radius: 4.0 })
+    let shown = styled(mut v, QUERY_SIZE, FACE_TEXT, text())
+    let top = (BAR_H - QUERY_H) * 0.5
+    v.col("mark-at", ui.Box { pad: ui.Insets { left: TEXT_X + from, top } }) { mut v =>
+        v.rect("mark", ui.Box { style: mark, w: .Fixed(to - from), h: .Fixed(QUERY_H) })
+    }
+    v.row("shown-at", ui.Box { h: .Fixed(top + QUERY_H), align: .Center, pad: ui.Insets { left: TEXT_X + left, top } }) { mut v =>
+        v.text("shown", query[first..last], shown)
+        v.decorative()
     }
 }
 
 priv fn results(s: Launcher, mut v: ui.View<Msg>) {
-    let n = s.hits.len()
-    if n == 0 {
-        let tag = styled(mut v, NAME_SIZE, FACE_TAG, PAGE)
-        let quiet = styled(mut v, NAME_SIZE, FACE_TEXT, QUIET)
-        v.col("none-at", ui.Box { pad: ui.Insets { left: TEXT_X, top: LIST_Y } }) { mut v =>
-            v.row("none", ui.Box { h: .Fixed(ROW_H), gap: 16.0, align: .Center }) { mut v =>
-                v.text("tag", s.tag_label(), tag)
-                v.text("text", "nothing matches “${s.query()}”.", quiet)
-            }
-        }
-        return
-    }
-    let end = std.num.min<u64>(s.first + ROWS, n)
+    let end = std.num.min<u64>(s.first + ROWS, s.hits.len())
     v.col("list", ui.Box { pad: ui.Insets { left: LIST_PAD, top: LIST_Y } }) { mut v =>
         for at in s.first..end { result(s, mut v, at) }
     }
@@ -205,38 +267,40 @@ priv fn results(s: Launcher, mut v: ui.View<Msg>) {
 
 priv fn result(s: Launcher, mut v: ui.View<Msg>, at: u64) {
     let entry: view Entry = s.entries[s.hits[at]]
+    let label: view Label = s.labels[s.hits[at]]
     let selected = at == s.selected
-    let name = styled(mut v, NAME_SIZE, if selected { FACE_TAG } else { FACE_TEXT }, if selected { PAGE } else { TEXT })
-    let hit = styled(mut v, NAME_SIZE, FACE_TEXT, HIT)
-    let quiet = styled(mut v, DETAIL_SIZE, FACE_TEXT, QUIET)
-    v.row_ix(at, ui.Box { h: .Fixed(ROW_H), gap: ROW_GAP, align: .Center, pad: ui.Insets { left: 10.0, right: 14.0 } }) { mut v =>
+    let name = styled(mut v, NAME_SIZE, FACE_NAME, if selected { white(1.0) } else { text() })
+    let hit = styled(mut v, NAME_SIZE, FACE_NAME, rgb(HIT))
+    let quiet = styled(mut v, DETAIL_SIZE, FACE_TEXT, quiet())
+    v.row_ix(at, ui.Box { h: .Fixed(ROW_H), gap: ICON_GAP, align: .Center, pad: ui.Insets { left: ICON_X - LIST_PAD, right: 14.0 } }) { mut v =>
         v.on_click(.Press { at })
         v.describe(0, entry.name)
         if entry.kind is .App {
-            // `paint_rows` prints it here.
+            // The image of the icons shows it here.
             v.rect("icon", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON) })
         } else {
-            let color = rgb(if selected { RED_INK } else { QUIET })
-            v.system_symbol("icon", if entry.kind is .Link { "link" } else { "magnifyingglass" }, ICON, 13.0, 1, .Color { color })
+            let color = if selected { white(1.0) } else { white(0.7) }
+            v.system_symbol("icon", if entry.kind is .Link { "link" } else { "magnifyingglass" }, ICON, 17.0, 1, .Color { color })
         }
-        if selected { v.text("name", s.tag_label(), name) } else {
-            v.row("name", ui.Box { w: .Hug, align: .Center }) { mut v => marked(mut v, short(entry.name), s.marks[at], name, hit) }
-            if !entry.short_detail().is_empty() {
-                v.row("detail", ui.Box { w: .Hug, pad: ui.Insets { left: DETAIL_GAP - ROW_GAP } }) { mut v => v.text("text", entry.short_detail(), quiet) }
+        if selected { v.text("name", label.name, name) } else {
+            v.row("name", ui.Box { w: .Hug, align: .Center }) { mut v => marked(mut v, label, s.marks[at], name, hit) }
+            if !label.detail.is_empty() {
+                v.row("detail", ui.Box { w: .Hug, pad: ui.Insets { left: DETAIL_GAP - ICON_GAP } }) { mut v => v.text("text", label.detail, quiet) }
             }
         }
     }
 }
 
 /// A name with the letters at `marks` in the `hit` style.
-priv fn marked(mut v: ui.View<Msg>, text: str, marks: Vec<u64>, plain: ui.StyleId, hit: ui.StyleId) {
+priv fn marked(mut v: ui.View<Msg>, label: Label, marks: Vec<u64>, plain: ui.StyleId, hit: ui.StyleId) {
+    let text: view str = label.name
     let from: u64 = 0
     let next: u64 = 0
     while from < text.len() {
         // A stretch of letters that all matched, or all did not.
-        let is_hit = next < marks.len() && marks[next] == from
+        let is_hit = next < marks.len() && marks[next] == from && from < label.whole
         let to = from
-        while to < text.len() && (next < marks.len() && marks[next] == to) == is_hit {
+        while to < text.len() && (next < marks.len() && marks[next] == to && to < label.whole) == is_hit {
             to += 1
             if is_hit { next += 1 }
         }

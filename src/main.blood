@@ -14,7 +14,6 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
     r.set_quit_policy(.Explicit)
 
     r.font(FACE_TEXT, "OpenMonoKinky-Regular")
-    r.font(FACE_TAG, "OpenMonoKinky-SemiBold")
 
     let s = Launcher { history: History.load(home) }
     let scan = Scan.run(home)
@@ -37,8 +36,9 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
         s.now = r.now_ns()
         if !started {
             started = true
-            r.with_window(ui.app.MAIN) { w =>
+            r.with_window(ui.app.MAIN) { mut w =>
                 let _ = w.set_dock_icon_visible(false)
+                let _ = w.set_glass(glass())
                 Mac.attach(w.host_handle())
             }
             bind(mut r, s.config, Config {})
@@ -64,7 +64,7 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
                     }
                     if changed { s.rebuild(scan, configured) }
                     let still = Mac.reduce_motion() == 1
-                    if still != s.still { s.still = still; s.run_ink(true) }
+                    if still != s.still { s.still = still; s.run_ink(.Fresh) }
                     r.with_window(ui.app.MAIN) { w => if w.display_at_pointer() is .Some(d) { s.corner = .Some(place(d)) } }
                     s.visible = true
                 }
@@ -99,29 +99,39 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
             // have the shadow drawn again every frame.
             Mac.set_opacity((ui.clamp01(presence) * 1000.0).to_u32())
         }
+        if s.visible && r.find_slot(ui.app.MAIN) is .Some(at) {
+            let taken = r.take_slot(at)
+            if move taken is .Some(slot) {
+                s.pick(slot.session.scene.eph)
+                r.restore_slot(at, move slot)
+            }
+        }
+        if s.unfitted { r.with_window(ui.app.MAIN) { w => s.fit_labels(w) } }
+        if s.ink_due is .Some(how) {
+            s.ink_due = .None
+            r.with_window(ui.app.MAIN) { w => s.send_ink(how, s.pill_end(w)) }
+        }
         let rushing = s.is_rushing()
         let since = s.now.saturating_sub(drawn_at) / 1_000_000
-        let due = rushing || rushed || s.changed || (s.rows_due && s.is_searching()) || (!s.still && since >= DRIFT_MS)
+        let due = rushing || rushed || s.changed || (s.rows_due && !s.hits.is_empty()) || (!s.still && since >= DRIFT_MS)
         if s.visible && due {
             rushed = rushing
             s.changed = false
             drawn_at = s.now
-            since = 0
             r.invalidate(ui.app.MAIN)
             r.with_window(ui.app.MAIN) { mut w =>
-                if s.is_searching() {
+                if !s.hits.is_empty() {
                     let sheet = Sheet { image: s.sheet.image }
-                    let pixels = s.print(w).paint(mut sheet, WIDTH.to_u64())
+                    let pixels = s.print(w).paint(mut sheet)
                     sheet.image = w.replace_image(sheet.image, pixels.view_of(), sheet.w * 2, sheet.h * 2)
                     s.sheet = sheet
                     if s.rows_due {
                         s.rows_due = false
-                        let pixels = s.paint_rows(s.text_ends(w))
-                        s.rows_image = w.replace_image(s.rows_image, pixels.view_of(), ROWS_W * 2, ROWS * ROW_H.to_u64() * 2)
+                        s.icons_image = w.replace_image(s.icons_image, s.paint_icons().view_of(), ICON_PX, icons_px())
                     }
                 }
-                // The moon turns too slowly to need every frame.
-                let wait: u64 = if s.still { 0 } else if s.fill.is_active(s.now) || s.glide.is_active(s.now) { 15_000_000 } else { 50_000_000 }
+                // As much as the eye needs of what moves quickly, where the display shows more.
+                let wait: u64 = if rushing { 15_000_000 } else { 0 }
                 let room = s.target_height().to_u64()
                 if s.now - s.moon_at > wait || s.moon_h != room {
                     s.moon_at = s.now
@@ -130,7 +140,9 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
                 }
             }
         }
-        r.set_idle_wait_ms(if s.visible && !s.still { DRIFT_MS - since } else { ui.app.DEFAULT_IDLE_WAIT_MS })
+        // Counted from when the last frame began, so that drawing it does not delay the next.
+        let spent = ui.WindowHost.now_ns().saturating_sub(drawn_at) / 1_000_000
+        r.set_idle_wait_ms(if s.visible && !s.still { DRIFT_MS.saturating_sub(spent) } else { ui.app.DEFAULT_IDLE_WAIT_MS })
         if s.load_next_icon() { r.wake_now() }
     }
     0
