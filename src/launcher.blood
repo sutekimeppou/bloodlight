@@ -175,7 +175,11 @@ pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Focus { on } => {
             // The panel is up a moment before it has focus, so only losing it counts.
-            if s.focused && !on { s.close() }
+            if s.focused && !on {
+                s.close()
+                // Gone at once, as the click was meant for something else.
+                s.presence.snap(0.0)
+            }
             s.focused = on
         }
         .Ready => cmds.focus(field_id())

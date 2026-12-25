@@ -10,6 +10,7 @@ enum { EVENT_HOTKEY = 11 };
 static uint64_t g_host;
 static bool g_launched_at_login;
 static NSPanel *g_panel;
+static double g_opacity;
 
 static NSString *string(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
@@ -24,6 +25,14 @@ static NSString *string(const uint8_t *bytes, size_t len) {
     (void)event;
     (void)reply;
     if (g_host) blood_ui_post_event(g_host, EVENT_HOTKEY, 0, 0, 0);
+}
+- (void)panelLostKey:(NSNotification *)note {
+    (void)note;
+    g_panel.alphaValue = 0;
+}
+- (void)panelGotKey:(NSNotification *)note {
+    (void)note;
+    g_panel.alphaValue = g_opacity;
 }
 @end
 
@@ -56,13 +65,21 @@ void bloodlight_attach(uint64_t host) {
         g_panel.alphaValue = 0;
     }
     events = [BloodlightEvents new];
+    // AppKit greys the glass as soon as the panel loses the keyboard, which would show until Blood
+    // gets to close it.
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:events selector:@selector(panelLostKey:) name:NSWindowDidResignKeyNotification object:g_panel];
+    [center addObserver:events selector:@selector(panelGotKey:) name:NSWindowDidBecomeKeyNotification object:g_panel];
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:events
                                                      andSelector:@selector(reopen:reply:)
                                                    forEventClass:kCoreEventClass
                                                       andEventID:kAEReopenApplication];
 }
 
-void bloodlight_set_opacity(uint32_t thousandths) { g_panel.alphaValue = thousandths / 1000.0; }
+void bloodlight_set_opacity(uint32_t thousandths) {
+    g_opacity = thousandths / 1000.0;
+    g_panel.alphaValue = g_opacity;
+}
 
 uint32_t bloodlight_launched_at_login(void) { return g_launched_at_login; }
 
