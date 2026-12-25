@@ -21,6 +21,16 @@ pub fn Scan.run(home: str) -> Scan needs { Mac, std.sys.Fs } {
     }
     scan.collect(std.path.join(home, "Applications"))
 
+    // macOS links some apps into a second folder. Sorted first, so the same path is always kept.
+    scan.apps.sort_by { a, b => a.target.cmp(b.target) }
+    let seen = Set.new<str>()
+    let apps: Vec<Entry> = []
+    for app in scan.apps {
+        let real = std.sys.Fs.resolve(app.target) catch { std.sys.IoError { .. } => app.target.clone() }
+        if seen.insert(move real) { apps.push(app.clone()) }
+    }
+    scan.apps = apps
+
     // Apps that share a display name go by their file names instead.
     let counts = Map.new<str, u64>()
     for app in scan.apps { counts.insert(app.sort_name.clone(), (counts.lookup(app.sort_name) ?? 0) + 1) }
@@ -30,7 +40,6 @@ pub fn Scan.run(home: str) -> Scan needs { Mac, std.sys.Fs } {
             scan.apps[i] = Entry.new(.App, file_stem(path), path)
         }
     }
-    scan.apps.sort_by { a, b => a.target.cmp(b.target) }
     scan
 }
 
