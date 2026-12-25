@@ -13,6 +13,7 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
     defer r.close()
     r.set_quit_policy(.Explicit)
 
+    Mac.load_fonts()
     r.font(FACE_TEXT, "OpenMonoKinky-Regular")
     r.font(FACE_TAG, "OpenMonoKinky-SemiBold")
 

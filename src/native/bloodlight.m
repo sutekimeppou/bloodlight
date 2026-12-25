@@ -83,6 +83,17 @@ __attribute__((constructor)) static void watch_launch(void) {
     }];
 }
 
+// ATSApplicationFontsPath in Info.plist would do this, but it skips WOFF2.
+void bloodlight_load_fonts(void) {
+    for (NSURL *font in [NSBundle.mainBundle URLsForResourcesWithExtension:@"woff2" subdirectory:@"fonts"]) {
+        CFErrorRef error = NULL;
+        if (CTFontManagerRegisterFontsForURL((__bridge CFURLRef)font, kCTFontManagerScopeProcess, &error)) continue;
+        NSError *reason = CFBridgingRelease(error);
+        fprintf(stderr, "bloodlight: could not load %s: %s\n", font.lastPathComponent.UTF8String,
+                reason.localizedDescription.UTF8String);
+    }
+}
+
 void bloodlight_attach(uint64_t host) {
     static BloodlightEvents *events;
     g_host = host;

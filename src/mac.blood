@@ -2,6 +2,8 @@
 namespace bloodlight
 
 pub extern service Mac {
+    /// Makes the bundle's fonts known by name.
+    fn load_fonts() = "bloodlight_load_fonts"
     fn attach(host: u64) = "bloodlight_attach"
     /// Whether the panel can be seen at all, 1 or 0.
     fn set_shown(shown: u32) = "bloodlight_set_shown"

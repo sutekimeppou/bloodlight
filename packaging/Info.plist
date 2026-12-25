@@ -22,7 +22,5 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>ATSApplicationFontsPath</key>
-    <string>fonts</string>
 </dict>
 </plist>
