@@ -8,7 +8,7 @@ version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp packaging/Info.plist "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion ${1:-1}" "$plist"
-cp LICENSE "$app/Contents/Resources/"
+cp LICENSE packaging/Bloodlight.icns "$app/Contents/Resources/"
 cp -R packaging/fonts "$app/Contents/Resources/"
 blood build -o "$app/Contents/MacOS/Bloodlight"
 codesign --force --sign - "$app"
