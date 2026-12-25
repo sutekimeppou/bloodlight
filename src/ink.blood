@@ -10,6 +10,10 @@ priv const DARK: u32 = 0xff0a0a0a
 priv const THIN: f32 = 90.0
 /// The furthest a wave carries the tip past where the ink has run to.
 priv const WAVE: f32 = 6.0
+/// How far from its tip the ink fades out.
+priv const FADE: f32 = 40.0
+/// How far into the moon the tip ends up: enough for its round and faded end to be out of sight.
+priv const SINK: f32 = ROW_H * 0.5 + FADE + WAVE
 
 /// Where the ink lies on the panel, in points, and the image that shows it.
 @derive(Copy)
@@ -39,17 +43,17 @@ pub struct Print {
 /// not depend on the name, so the tip stays put when another name takes the row.
 pub fn ink_fill(x: f32, edge: f32) -> f32 { (x - LIST_PAD) / (edge - LIST_PAD) }
 
-/// Where that puts the tip.
-priv fn ink_tip(fill: f32, edge: f32) -> f32 { LIST_PAD + (edge - LIST_PAD) * fill }
+/// Where that puts the tip. Near the moon it runs ahead, to sink in.
+priv fn ink_tip(fill: f32, edge: f32) -> f32 {
+    let near = 1.0 - ui.clamp01((1.0 - fill) * 12.0)
+    LIST_PAD + (edge - LIST_PAD) * fill + SINK * near * near
+}
 
-/// From 0 to 1 as the ink stops short of the moon.
-priv fn ink_short(fill: f32) -> f32 { ui.clamp01((1.0 - fill) * 12.0) }
-
-/// Where the ink ends in a row of its sheet. Short of the moon it is as round as the pill began.
+/// Where the ink ends in a row of its sheet, as round as the pill began.
 priv fn ink_front(fill: f32, edge: f32, row: u64) -> f32 {
     let half = ROW_H * 0.5
     let off = (row.to_f32() + 0.5 - half) / half
-    ink_tip(fill, edge) - half * (1.0 - std.f32.sqrt(ui.nonneg_f32(1.0 - off * off))) * ink_short(fill)
+    ink_tip(fill, edge) - half * (1.0 - std.f32.sqrt(ui.nonneg_f32(1.0 - off * off)))
 }
 
 /// Prints on a sheet as wide as the ink can reach, and gives its pixels, two to a point.
@@ -58,7 +62,8 @@ pub fn Print.paint(p: Print, mut sheet: Sheet) -> Vec<u8> {
     sheet.y = p.y
     sheet.h = ROW_H.to_u64()
     let right = std.num.max<f32>(moon_edge(p.y.to_f32()), moon_edge((p.y + sheet.h).to_f32()))
-    sheet.w = ui.nonneg_f32(ink_tip(p.fill, right) - p.end.to_f32()).to_u64() + WAVE.to_u64()
+    let reach = std.num.min<f32>(ink_tip(p.fill, right) + WAVE, right)
+    sheet.w = ui.nonneg_f32(reach - p.end.to_f32()).to_u64() + 1
     let field = Field.new(sheet, p.time)
     let pixels: Vec<u8> = []
     pixels.reserve(sheet.w * sheet.h * 16)
@@ -80,9 +85,8 @@ priv fn Print.dot(p: Print, x: f32, row: u64, light: f32) -> u32 {
     let start = p.end.to_f32()
     let right = moon_edge(panel_y)
     if x >= right { return 0 }
-    let short = ink_short(p.fill)
     let wave = std.f32.sin(row.to_f32() * 0.55 + p.time * 4.0) * 2.0 + (light - 0.5) * 5.0
-    let tip = ink_front(p.fill, right, row) + wave * short
+    let tip = ink_front(p.fill, right, row) + wave
     if x >= tip { return 0 }
     let screen = screen_at(x, panel_y)
     // It leaves the pill as solid and as red as the pill is, however little room it has to thin
@@ -91,7 +95,7 @@ priv fn Print.dot(p: Print, x: f32, row: u64, light: f32) -> u32 {
     let thin = std.num.min<f32>(THIN, room)
     // Sooner where the liquid is dark, so that it does not start in a line.
     let run = ease(ui.clamp01((x - start - light * thin * 0.5) / thin))
-    let fade = 1.0 - short * (1.0 - ease(ui.clamp01((tip - x) / std.num.min<f32>(40.0, room))))
+    let fade = ease(ui.clamp01((tip - x) / std.num.min<f32>(FADE, room)))
     if (1.02 - run * (0.62 - 0.6 * light)) * fade <= screen { return 0 }
     // A letter only changes the color: more dots would look like the ink had moved.
     let front = ui.clamp01(1.0 - (tip - x) / 70.0) * ease(ui.clamp01((x - start) / 40.0))
