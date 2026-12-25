@@ -100,7 +100,7 @@ pub struct Launcher {
     /// only ever glide, while the ink has to jump past a longer name.
     pub shine: ui.motion.Track = ui.motion.Track.rest(0.0)
     pub glide: ui.motion.Track = ui.motion.Track.rest(0.0)
-    /// Jumps to 1 with each letter.
+    /// Jumps to 1 with each letter typed.
     pub kick: ui.motion.Track = ui.motion.Track.rest(0.0)
     pub focused: bool = false
     closed_at: u64 = 0
@@ -143,12 +143,13 @@ pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !changed { return }
             s.selected = 0
             s.search()
+            let shorter = s.query().char_count() < letters
             s.run_ink(
                 if s.hits.is_empty() != was_empty { .Fresh }
-                else if s.query().char_count() < letters { .Back }
+                else if shorter { .Back }
                 else { .On }
             )
-            if !s.still {
+            if !s.still && !shorter {
                 s.kick.snap(1.0)
                 s.kick.retarget(0.0, KICK, s.now)
             }

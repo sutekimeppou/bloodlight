@@ -83,10 +83,12 @@ pub fn Launcher.print(s: Launcher, w: ui.Window) -> Print needs { ui.WindowHost 
 /// ink has come.
 pub fn Launcher.moon_light(s: Launcher) -> MoonLight {
     let phase = ui.clamp01(s.shine.sample(s.now).x)
+    // Only ever as sudden as the light itself: a throb with each letter would blink.
+    let near = ui.clamp01((phase - 0.5) / 0.5)
     MoonLight {
         from: s.glide.sample(s.now).x
         phase
-        landed: ui.clamp01((phase - 0.8) / 0.2) * (0.6 + 0.4 * ui.clamp01(s.kick.sample(s.now).x))
+        landed: near * near * 0.6
         ink: ui.clamp01(s.fill.sample(s.now).x)
         ink_y: if s.hits.is_empty() { .None } else { .Some(s.ink_y()) }
     }
