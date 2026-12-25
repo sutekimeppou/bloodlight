@@ -10,7 +10,7 @@ enum { EVENT_HOTKEY = 11 };
 static uint64_t g_host;
 static bool g_launched_at_login;
 static NSPanel *g_panel;
-static double g_opacity;
+static bool g_shown;
 
 static NSString *string(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
@@ -32,7 +32,7 @@ static NSString *string(const uint8_t *bytes, size_t len) {
 }
 - (void)panelGotKey:(NSNotification *)note {
     (void)note;
-    g_panel.alphaValue = g_opacity;
+    g_panel.alphaValue = g_shown;
 }
 @end
 
@@ -60,7 +60,6 @@ void bloodlight_attach(uint64_t host) {
     for (NSWindow *window in NSApp.windows) {
         if (![window isKindOfClass:NSPanel.class]) continue;
         g_panel = (NSPanel *)window;
-        // The panel fades by itself; AppKit's own animation would run on top of that.
         g_panel.animationBehavior = NSWindowAnimationBehaviorNone;
         g_panel.alphaValue = 0;
     }
@@ -76,9 +75,9 @@ void bloodlight_attach(uint64_t host) {
                                                       andEventID:kAEReopenApplication];
 }
 
-void bloodlight_set_opacity(uint32_t thousandths) {
-    g_opacity = thousandths / 1000.0;
-    g_panel.alphaValue = g_opacity;
+void bloodlight_set_shown(uint32_t shown) {
+    g_shown = shown;
+    g_panel.alphaValue = g_shown;
 }
 
 uint32_t bloodlight_launched_at_login(void) { return g_launched_at_login; }

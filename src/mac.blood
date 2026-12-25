@@ -3,8 +3,8 @@ namespace bloodlight
 
 pub extern service Mac {
     fn attach(host: u64) = "bloodlight_attach"
-    /// Of the panel, in thousandths.
-    fn set_opacity(thousandths: u32) = "bloodlight_set_opacity"
+    /// Whether the panel can be seen at all, 1 or 0.
+    fn set_shown(shown: u32) = "bloodlight_set_shown"
     fn launched_at_login() -> u32 = "bloodlight_launched_at_login"
     fn reduce_motion() -> u32 = "bloodlight_reduce_motion"
     fn display_name(path: [u8], mut out: [u8]) -> u64 = "bloodlight_display_name"

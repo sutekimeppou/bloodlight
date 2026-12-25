@@ -27,7 +27,7 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
 
     let started = false
     let focusable = false
-    let shown: f32 = -1.0
+    let shown = false
     let drawn_at: u64 = 0
     let rushed = false
     while r.next(mut s, shell, draw, { mut s, move msg, mut cmds =>
@@ -52,6 +52,7 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
             let _ = r.send(mut s, ui.app.MAIN, .Ready, update)
         }
 
+        let drawn = s.visible
         for errand in std.mem.take(mut s.errands) {
             match errand {
                 .Show => {
@@ -71,8 +72,8 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
                 }
                 .Open { entry, query } => {
                     // Opening can take a moment, so the panel goes first.
-                    shown = 0.0
-                    Mac.set_opacity(0)
+                    shown = false
+                    Mac.set_shown(0)
                     if open(entry, query) { s.history.record(query, entry.history_key) } else { s.fail_launch() }
                 }
                 .Act(action) => {
@@ -87,18 +88,19 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
             r.wake_now()
         }
 
-        let presence = s.presence.sample(s.now).x
-        // Once it can no longer be seen it should not be taking keys either.
-        if s.visible && !s.open && presence < 0.01 {
+        if s.visible && !s.open {
             s.visible = false
+            // Word of the focus lost with this can come after the panel is open again, and would
+            // close it.
+            s.focused = false
             // One last frame with nothing moving in it, or Blood would go on waking for the next.
             r.invalidate(ui.app.MAIN)
         }
-        if presence != shown {
-            shown = presence
-            // The whole window fades as one, shadow included. Fading the blur by itself would
-            // have the shadow drawn again every frame.
-            Mac.set_opacity((ui.clamp01(presence) * 1000.0).to_u32())
+        // Until it is drawn anew the panel still has the picture it was closed with.
+        let show = s.open && drawn
+        if show != shown {
+            shown = show
+            Mac.set_shown(if show { 1 } else { 0 })
         }
         if s.visible && r.find_slot(ui.app.MAIN) is .Some(at) {
             let taken = r.take_slot(at)

@@ -6,7 +6,6 @@ pub const ROWS: u64 = 7
 /// Reopening within this long brings the last query back, for typing to replace.
 priv const RESUME_NS: u64 = 10_000_000_000
 
-priv const ENTER: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.14, bounce: 0.0 })
 priv const RESIZE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.17, bounce: 0.0 })
 /// The ink runs quickly to where it is going and settles slowly.
 priv const RUN: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.32, bounce: 0.0 })
@@ -15,7 +14,6 @@ priv const LEAST_INK: f32 = 48.0
 /// The moon's light is slower than the ink, so that it does not flicker between rows.
 priv const SHINE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
 priv const KICK: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
-priv const EXIT: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.11, bounce: 0.0 })
 
 pub enum Msg {
     Edit(ui.FieldChange)
@@ -75,14 +73,13 @@ pub struct Launcher {
 
     pub now: u64 = 0
     pub open: bool = false
-    /// Whether the window is on screen, which outlasts `open` by the fade.
+    /// Whether the window is on screen, which follows `open`.
     pub visible: bool = false
     /// The panel's top left corner. Screens count upward.
     pub corner: Option<ui.app.Point> = .None
     pub still: bool = false
     /// Whether a message may have changed the picture since it was last drawn.
     pub changed: bool = true
-    pub presence: ui.motion.Track = ui.motion.Track.rest(0.0)
     pub height: ui.motion.Track = ui.motion.Track.rest(BAR_H)
     pub sheet: Sheet = Sheet {}
     /// The apps' icons by path, and the next entry to load one for.
@@ -105,7 +102,7 @@ pub struct Launcher {
     pub glide: ui.motion.Track = ui.motion.Track.rest(0.0)
     /// Jumps to 1 with each letter.
     pub kick: ui.motion.Track = ui.motion.Track.rest(0.0)
-    focused: bool = false
+    pub focused: bool = false
     closed_at: u64 = 0
 }
 
@@ -175,11 +172,7 @@ pub fn update(mut s: Launcher, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Focus { on } => {
             // The panel is up a moment before it has focus, so only losing it counts.
-            if s.focused && !on {
-                s.close()
-                // Gone at once, as the click was meant for something else.
-                s.presence.snap(0.0)
-            }
+            if s.focused && !on { s.close() }
             s.focused = on
         }
         .Ready => cmds.focus(field_id())
@@ -201,26 +194,22 @@ priv fn Launcher.show(mut s: Launcher, mut cmds: ui.Cmds<Msg>) {
     s.height.snap(s.target_height())
     s.shine.snap(0.0)
     s.glide.snap(s.light_y())
-    s.presence.retarget(1.0, ENTER, s.now)
     s.errands.push(.Show)
     cmds.focus(field_id())
 }
 
 priv fn field_id() -> ui.Id { ui.key("root").child("bar").child("query") }
 
-/// Fades the panel out.
 priv fn Launcher.close(mut s: Launcher) {
     if !s.open { return }
     s.open = false
     s.closed_at = s.now
-    s.presence.retarget(0.0, EXIT, s.now)
 }
 
 /// Shows the panel again after a launch failed.
 pub fn Launcher.fail_launch(mut s: Launcher) {
     s.open = true
     s.visible = true
-    s.presence.retarget(1.0, ENTER, s.now)
 }
 
 priv fn Launcher.launch(mut s: Launcher, at: u64) {
@@ -229,8 +218,6 @@ priv fn Launcher.launch(mut s: Launcher, at: u64) {
     s.select(at)
     s.run_ink(.Anew)
     s.close()
-    // Gone at once, to not stand in the way of what opens.
-    s.presence.snap(0.0)
     s.errands.push(.Open { entry, query: s.field.value.clone() })
 }
 
@@ -347,5 +334,5 @@ pub fn Launcher.target_height(s: Launcher) -> f32 {
 /// Whether something is on its way that needs every frame the display can show. The drift of the
 /// ink, the moon and the stars does not.
 pub fn Launcher.is_rushing(s: Launcher) -> bool {
-    s.visible && (s.presence.is_active(s.now) || s.height.is_active(s.now) || s.fill.is_active(s.now) || s.shine.is_active(s.now) || s.glide.is_active(s.now) || s.kick.is_active(s.now))
+    s.visible && (s.height.is_active(s.now) || s.fill.is_active(s.now) || s.shine.is_active(s.now) || s.glide.is_active(s.now) || s.kick.is_active(s.now))
 }
