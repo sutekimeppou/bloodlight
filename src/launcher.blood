@@ -12,6 +12,8 @@ priv const RESIZE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.17, 
 priv const RUN: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.32, bounce: 0.0 })
 /// How far the ink runs past a name at the least, in points, to have room to fade out.
 priv const LEAST_INK: f32 = 48.0
+/// The moon's light is slower than the ink, so that it does not flicker between rows.
+priv const SHINE: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
 priv const KICK: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.5, bounce: 0.0 })
 priv const EXIT: ui.motion.Curve = .Spring(ui.motion.Spring { duration: 0.11, bounce: 0.0 })
 
@@ -97,7 +99,9 @@ pub struct Launcher {
     pub fill: ui.motion.Track = ui.motion.Track.rest(0.0)
     /// Set when the ink has somewhere new to run.
     pub ink_due: Option<Run> = .None
-    /// The selected row's place in the list, for the moon's light to follow.
+    /// The moon's light: how much of it is lit, and the height on the panel it comes from. They
+    /// only ever glide, while the ink has to jump past a longer name.
+    pub shine: ui.motion.Track = ui.motion.Track.rest(0.0)
     pub glide: ui.motion.Track = ui.motion.Track.rest(0.0)
     /// Jumps to 1 with each letter.
     pub kick: ui.motion.Track = ui.motion.Track.rest(0.0)
@@ -191,6 +195,8 @@ priv fn Launcher.show(mut s: Launcher, mut cmds: ui.Cmds<Msg>) {
     s.search()
     s.run_ink(.Fresh)
     s.height.snap(s.target_height())
+    s.shine.snap(0.0)
+    s.glide.snap(s.light_y())
     s.presence.retarget(1.0, ENTER, s.now)
     s.errands.push(.Show)
     cmds.focus(field_id())
@@ -237,8 +243,7 @@ pub fn Launcher.run_ink(mut s: Launcher, how: Run) {
 
 /// Sends the ink on its way, given where on the panel the selected row's pill ends.
 pub fn Launcher.send_ink(mut s: Launcher, how: Run, end: f32) {
-    let y = (s.selected - s.first).to_f32() * ROW_H
-    let edge = moon_edge(LIST_Y + y + ROW_H * 0.5)
+    let edge = moon_edge(s.light_y())
     let least = if s.hits.is_empty() { 0.0 } else { ink_fill(end + LEAST_INK, edge) }
     let to: f32 = if s.hits.is_empty() { 1.0 } else {
         let own = ink_fill(end + (edge - end) * s.coverage(s.selected), edge)
@@ -253,7 +258,14 @@ pub fn Launcher.send_ink(mut s: Launcher, how: Run, end: f32) {
     // A longer name than the last can already reach past the ink.
     if fresh || s.fill.sample(s.now).x < least { s.fill.snap(ui.clamp01(least)) }
     s.fill.retarget(to, if s.still { .Snap } else { RUN }, s.now)
-    s.glide.retarget(y, if fresh || s.still { .Snap } else { RUN }, s.now)
+    // Over the empty field the moon is a little more than half lit.
+    s.shine.retarget(if s.hits.is_empty() { 0.55 } else { to }, if s.still { .Snap } else { SHINE }, s.now)
+    s.glide.retarget(s.light_y(), if s.still { .Snap } else { SHINE }, s.now)
+}
+
+/// The height the moon is lit from: the middle of the selected row, or above the empty field.
+priv fn Launcher.light_y(s: Launcher) -> f32 {
+    if s.hits.is_empty() { 40.0 } else { LIST_Y + (s.selected - s.first).to_f32() * ROW_H + ROW_H * 0.5 }
 }
 
 /// Finds the results for the query. Keeps `selected` where it still fits.
@@ -331,5 +343,5 @@ pub fn Launcher.target_height(s: Launcher) -> f32 {
 /// Whether something is on its way that needs every frame the display can show. The drift of the
 /// ink, the moon and the stars does not.
 pub fn Launcher.is_rushing(s: Launcher) -> bool {
-    s.visible && (s.presence.is_active(s.now) || s.height.is_active(s.now) || s.fill.is_active(s.now) || s.glide.is_active(s.now) || s.kick.is_active(s.now))
+    s.visible && (s.presence.is_active(s.now) || s.height.is_active(s.now) || s.fill.is_active(s.now) || s.shine.is_active(s.now) || s.glide.is_active(s.now) || s.kick.is_active(s.now))
 }

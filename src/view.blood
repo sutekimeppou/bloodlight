@@ -80,15 +80,15 @@ pub fn Launcher.print(s: Launcher, w: ui.Window) -> Print needs { ui.WindowHost 
 }
 
 /// How the moon looks now. It is lit from where the ink lands on it, more fully the further the
-/// ink has come. Over the empty field it is lit from above.
+/// ink has come.
 pub fn Launcher.moon_light(s: Launcher) -> MoonLight {
-    let fill = ui.clamp01(s.fill.sample(s.now).x)
-    if s.hits.is_empty() { return MoonLight { from: 40.0, phase: 0.55 * fill, landed: 0.0 } }
+    let phase = ui.clamp01(s.shine.sample(s.now).x)
     MoonLight {
-        from: LIST_Y + s.glide.sample(s.now).x + ROW_H * 0.5
-        phase: fill
-        landed: ui.clamp01((fill - 0.8) / 0.2) * (0.6 + 0.4 * ui.clamp01(s.kick.sample(s.now).x))
-        ink_y: .Some(s.ink_y())
+        from: s.glide.sample(s.now).x
+        phase
+        landed: ui.clamp01((phase - 0.8) / 0.2) * (0.6 + 0.4 * ui.clamp01(s.kick.sample(s.now).x))
+        ink: ui.clamp01(s.fill.sample(s.now).x)
+        ink_y: if s.hits.is_empty() { .None } else { .Some(s.ink_y()) }
     }
 }
 
