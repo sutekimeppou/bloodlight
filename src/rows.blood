@@ -1,4 +1,4 @@
-/// The icons of the apps in view, as macOS draws them, in one image.
+/// The icons of the apps in view, as macOS draws them but in greys, in one image.
 namespace bloodlight
 
 pub const ICON: f32 = 32.0
@@ -36,8 +36,43 @@ pub fn Launcher.paint_icons(s: Launcher) -> Vec<u8> {
         if at >= s.hits.len() { break }
         if s.icons.get_view(s.entries[s.hits[at]].target) is .Some(icon) {
             let start = (row * tall + (tall - ICON_PX) / 2) * stride
-            for i in 0..icon.len() { pixels[start + i] = icon[i] }
+            if at == s.selected {
+                let black = blackened(icon)
+                for i in 0..black.len() { pixels[start + i] = black[i] }
+            } else {
+                // A white icon would otherwise stand out more than the names do.
+                for i in 0..icon.len() { pixels[start + i] = if i % 4 == 3 { icon[i] } else { (icon[i].to_u32() * 4 / 5).to_u8() } }
+            }
         }
     }
     pixels
+}
+
+/// An icon with its plate in black, whatever tone that has, and what is drawn on it in blood.
+priv fn blackened(icon: Vec<u8>) -> Vec<u8> {
+    let side = ICON_PX
+    // The plate has the tone that the icon has along its edge.
+    let sum: u64 = 0
+    let count: u64 = 0
+    for y in 0..side {
+        for x in 0..side {
+            if icon[(y * side + x) * 4 + 3] < 250 { continue }
+            let inside = x >= 3 && y >= 3 && x + 3 < side && y + 3 < side
+                && icon[(y * side + x - 3) * 4 + 3] >= 250 && icon[(y * side + x + 3) * 4 + 3] >= 250
+                && icon[((y - 3) * side + x) * 4 + 3] >= 250 && icon[((y + 3) * side + x) * 4 + 3] >= 250
+            if !inside { sum += icon[(y * side + x) * 4].to_u64(); count += 1 }
+        }
+    }
+    let plate = sum.to_f32() / std.num.max<u64>(count, 1).to_f32()
+    let most: f32 = 60.0
+    for i in 0..side * side { if icon[i * 4 + 3] >= 250 { most = std.num.max<f32>(most, std.f32.abs(icon[i * 4].to_f32() - plate)) } }
+    let black: Vec<u8> = []
+    black.reserve(icon.len())
+    for i in 0..side * side {
+        // Tones near the plate's are its shading.
+        let drawn = ease(ui.clamp01((std.f32.abs(icon[i * 4].to_f32() - plate) / most - 0.15) / 0.65))
+        for (paper, ink) in [(10.0f32, 220.0f32), (10.0, 31.0), (10.0, 58.0)] { black.push((paper + (ink - paper) * drawn).to_u8()) }
+        black.push(icon[i * 4 + 3])
+    }
+    black
 }

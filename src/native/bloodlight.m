@@ -97,8 +97,9 @@ void bloodlight_icon(const uint8_t *path, size_t len, uint8_t *out, size_t count
             // The UI host takes colors that are not multiplied by their alpha.
             for (size_t i = 0; i < side * side * 4; i += 4) {
                 uint8_t alpha = out[i + 3];
-                if (alpha == 0 || alpha == 255) continue;
-                for (size_t c = 0; c < 3; c++) out[i + c] = (uint8_t)MIN(255, (out[i + c] * 255 + alpha / 2) / alpha);
+                if (alpha == 0) continue;
+                double grey = 0.2126 * out[i] + 0.7152 * out[i + 1] + 0.0722 * out[i + 2];
+                memset(out + i, (uint8_t)MIN(255, grey * 255 / alpha + 0.5), 3);
             }
         }
         CGContextRelease(context);
