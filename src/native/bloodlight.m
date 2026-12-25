@@ -92,6 +92,10 @@ void bloodlight_attach(uint64_t host) {
         g_panel = (NSPanel *)window;
         g_panel.animationBehavior = NSWindowAnimationBehaviorNone;
         g_panel.alphaValue = 0;
+        // Blood has the panel join every Space, but once any app leaves full screen macOS keeps a
+        // hidden panel on only one of them. Moving to the active Space on each opening still works.
+        g_panel.collectionBehavior =
+            NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorFullScreenAuxiliary;
         CALayer *layer = metal_layer(window.contentView.layer);
         if (layer) object_setClass(layer, BloodlightLayer.class);
         else fprintf(stderr, "bloodlight: found no layer to draw in\n");
