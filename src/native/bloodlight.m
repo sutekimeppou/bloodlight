@@ -1,6 +1,8 @@
 // The few AppKit calls Blood's UI package has no API for.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <objc/runtime.h>
 
 // From Blood's UI host: queues an input event for the window and wakes it.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
@@ -14,6 +16,34 @@ static bool g_shown;
 
 static NSString *string(const uint8_t *bytes, size_t len) {
     return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding];
+}
+
+// macOS takes no frames from a panel it has just put on screen until it counts as visible, some
+// 50 ms later. It only has three to give, and asking for another blocks the app for a second.
+@interface BloodlightLayer : CAMetalLayer
+@end
+
+@implementation BloodlightLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    static bool waiting;
+    if (!g_panel.isVisible || g_panel.occlusionState & NSWindowOcclusionStateVisible) {
+        waiting = false;
+    } else {
+        // Blood draws a frame it could not have again.
+        if (waiting) return nil;
+        waiting = true;
+    }
+    return [super nextDrawable];
+}
+@end
+
+static CALayer *metal_layer(CALayer *layer) {
+    if ([layer isMemberOfClass:CAMetalLayer.class]) return layer;
+    for (CALayer *inner in layer.sublayers) {
+        CALayer *found = metal_layer(inner);
+        if (found) return found;
+    }
+    return nil;
 }
 
 @interface BloodlightEvents : NSObject
@@ -62,6 +92,9 @@ void bloodlight_attach(uint64_t host) {
         g_panel = (NSPanel *)window;
         g_panel.animationBehavior = NSWindowAnimationBehaviorNone;
         g_panel.alphaValue = 0;
+        CALayer *layer = metal_layer(window.contentView.layer);
+        if (layer) object_setClass(layer, BloodlightLayer.class);
+        else fprintf(stderr, "bloodlight: found no layer to draw in\n");
     }
     events = [BloodlightEvents new];
     // AppKit greys the glass as soon as the panel loses the keyboard, which would show until Blood
