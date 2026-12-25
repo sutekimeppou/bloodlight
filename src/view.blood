@@ -1,5 +1,5 @@
 /// The panel: a search field, and under it the results with a moon beside them and ink running to it
-/// from the selected one. Its glass, names and icons are the system's; the rest is Blood's.
+/// from the selected one. Its glass is the system's; the rest is Blood's.
 namespace bloodlight
 
 pub const WIDTH: f32 = 680.0
@@ -21,6 +21,9 @@ priv const QUERY_SIZE: f32 = 21.0
 priv const QUERY_W: f32 = WIDTH - TEXT_X - 20.0
 priv const QUERY_H: f32 = 24.0
 priv const NAME_SIZE: f32 = 15.0
+/// The tag behind the letters the query matched, and its room on either side of them.
+priv const TAG_H: f32 = 21.0
+priv const TAG_PAD: f32 = 4.0
 priv const DETAIL_SIZE: f32 = 12.0
 priv const DETAIL_GAP: f32 = 10.0
 /// How much a row has room for, a name and its detail together, with some left for the ink before
@@ -31,13 +34,10 @@ priv const NAME_W: f32 = 320.0
 pub const RED_INK: u32 = 0xdc1f3a
 priv const PAGE: u32 = 0x0a0a0a
 priv const WHITE: u32 = 0xffffff
-/// A letter the query matched.
-priv const HIT: u32 = 0xff5a6c
 
-/// OpenMono Kinky, which the bundle carries, for what Bloodlight says and what is typed to it.
-/// The names of apps are in the system's own font.
+/// OpenMono Kinky, which the bundle carries.
 pub const FACE_TEXT: u8 = ui.FACE_USER
-priv const FACE_NAME: u8 = ui.FACE_REGULAR
+pub const FACE_TAG: u8 = ui.FACE_USER + 1
 
 /// The glass behind everything, dark enough for white type over any wallpaper.
 pub fn glass() -> ui.GlassKnobs {
@@ -61,7 +61,7 @@ pub fn Launcher.time(s: Launcher) -> f32 {
 
 /// Where the pill around the selected name ends, which the host measures.
 pub fn Launcher.pill_end(s: Launcher, w: ui.Window) -> f32 needs { ui.WindowHost } {
-    let wide = if s.selected < s.hits.len() { name_width(w, s.labels[s.hits[s.selected]].name) } else { 0.0 }
+    let wide = if s.selected < s.hits.len() { w.measure_text(s.labels[s.hits[s.selected]].caps, NAME_SIZE, FACE_TAG, "") } else { 0.0 }
     std.f32.floor(TEXT_X + wide + 10.0)
 }
 
@@ -100,9 +100,11 @@ pub struct Label {
     pub whole: u64
     /// Empty where there is no room for all of it.
     pub detail: str
+    /// The name as the pill has it.
+    pub caps: str
 }
 
-pub fn Label.new(entry: Entry) -> Label { Label { name: entry.name.clone(), whole: entry.name.len(), detail: "" } }
+pub fn Label.new(entry: Entry) -> Label { Label { name: entry.name.clone(), whole: entry.name.len(), detail: "", caps: "" } }
 
 /// Fits the labels to their rows, which takes a window to measure them.
 pub fn Launcher.fit_labels(mut s: Launcher, w: ui.Window) needs { ui.WindowHost } {
@@ -121,12 +123,13 @@ pub fn Launcher.fit_labels(mut s: Launcher, w: ui.Window) needs { ui.WindowHost 
         } else if wide + DETAIL_GAP + w.measure_text(entry.detail, DETAIL_SIZE, FACE_TEXT, "") <= NAME_W {
             label.detail = entry.detail.clone()
         }
+        label.caps = std.text.upper(label.name)
         s.labels.push(move label)
     }
     s.unfitted = false
 }
 
-priv fn name_width(w: ui.Window, name: str) -> f32 needs { ui.WindowHost } { w.measure_text(name, NAME_SIZE, FACE_NAME, "") }
+priv fn name_width(w: ui.Window, name: str) -> f32 needs { ui.WindowHost } { w.measure_text(name, NAME_SIZE, FACE_TEXT, "") }
 
 pub fn draw(_id: ui.app.Main, s: Launcher, mut v: ui.View<Msg>) {
     let height = s.height.sample(s.now).x
@@ -265,30 +268,34 @@ priv fn result(s: Launcher, mut v: ui.View<Msg>, at: u64) {
     let entry: view Entry = s.entries[s.hits[at]]
     let label: view Label = s.labels[s.hits[at]]
     let selected = at == s.selected
-    let name = styled(mut v, NAME_SIZE, FACE_NAME, if selected { white(1.0) } else { text() })
-    let hit = styled(mut v, NAME_SIZE, FACE_NAME, rgb(HIT))
+    let name = styled(mut v, NAME_SIZE, FACE_TAG, rgb(PAGE))
     let quiet = styled(mut v, DETAIL_SIZE, FACE_TEXT, quiet())
-    v.row_ix(at, ui.Box { h: .Fixed(ROW_H), gap: ICON_GAP, align: .Center, pad: ui.Insets { left: ICON_X - LIST_PAD, right: 14.0 } }) { mut v =>
+    v.row_ix(at, ui.Box { h: .Fixed(ROW_H), gap: ICON_GAP - TAG_PAD, align: .Center, pad: ui.Insets { left: ICON_X - LIST_PAD, right: 14.0 } }) { mut v =>
         v.on_click(.Press { at })
         v.describe(0, entry.name)
         if entry.kind is .App {
             // The image of the icons shows it here.
             v.rect("icon", ui.Box { w: .Fixed(ICON), h: .Fixed(ICON) })
         } else {
-            let color = if selected { white(1.0) } else { white(0.7) }
+            let color = if selected { rgb(PAGE) } else { white(0.7) }
             v.system_symbol("icon", if entry.kind is .Link { "link" } else { "magnifyingglass" }, ICON, 17.0, 1, .Color { color })
         }
-        if selected { v.text("name", label.name, name) } else {
-            v.row("name", ui.Box { w: .Hug, align: .Center }) { mut v => marked(mut v, label, s.marks[at], name, hit) }
+        // The first letter of every name lines up, on a tag or not.
+        let marks: view Vec<u64> = s.marks[at]
+        let beat = Beat { time: s.time(), kick: ui.clamp01(s.kick.sample(s.now).x) }
+        let left = if !selected && marks.len() > 0 && marks[0] == 0 { 0.0 } else { TAG_PAD }
+        if selected { v.row("name", ui.Box { w: .Hug, pad: ui.Insets { left } }) { mut v => v.text("text", label.caps, name) } } else {
+            v.row("name", ui.Box { w: .Hug, align: .Center, pad: ui.Insets { left } }) { mut v => marked(mut v, label, marks, at, beat) }
             if !label.detail.is_empty() {
-                v.row("detail", ui.Box { w: .Hug, pad: ui.Insets { left: DETAIL_GAP - ICON_GAP } }) { mut v => v.text("text", label.detail, quiet) }
+                v.row("detail", ui.Box { w: .Hug, pad: ui.Insets { left: DETAIL_GAP - ICON_GAP + TAG_PAD } }) { mut v => v.text("text", label.detail, quiet) }
             }
         }
     }
 }
 
-/// A name with the letters at `marks` in the `hit` style.
-priv fn marked(mut v: ui.View<Msg>, label: Label, marks: Vec<u64>, plain: ui.StyleId, hit: ui.StyleId) {
+/// A name with the letters at `marks` on tags.
+priv fn marked(mut v: ui.View<Msg>, label: Label, marks: Vec<u64>, at: u64, beat: Beat) {
+    let plain = styled(mut v, NAME_SIZE, FACE_TEXT, text())
     let text: view str = label.name
     let from: u64 = 0
     let next: u64 = 0
@@ -300,7 +307,56 @@ priv fn marked(mut v: ui.View<Msg>, label: Label, marks: Vec<u64>, plain: ui.Sty
             to += 1
             if is_hit { next += 1 }
         }
-        v.text("$from", text[from..to], if is_hit { hit } else { plain })
+        if is_hit { tag(mut v, from, std.text.upper(text[from..to]), (at * 31 + from * 7).to_f32(), beat) }
+        else { v.text("$from", text[from..to], plain) }
         from = to
     }
 }
+
+/// Letters stamped on blood, as on Blood's own site. `seed` gives each tag edges of its own.
+priv fn tag(mut v: ui.View<Msg>, key: u64, letters: str, seed: f32, beat: Beat) {
+    let ink = styled(mut v, NAME_SIZE, FACE_TAG, rgb(PAGE))
+    let wide = v.measure_text(letters, ui.Font.sized(NAME_SIZE, FACE_TAG)) + TAG_PAD * 2.0
+    v.stack("tag$key", ui.Box { w: .Fixed(wide), h: .Fixed(TAG_H) }) { mut v =>
+        // A little short of the letters next to it, which its edges would run into.
+        v.col("torn-at", ui.Box { pad: ui.Insets { left: 1.0 } }) { mut v =>
+            v.canvas("torn", ui.Size { w: wide - 2.0, h: TAG_H }) { c, _ => paint_torn(mut c, wide - 2.0, TAG_H, seed, beat) }
+        }
+        v.row("in", ui.Box { h: .Fixed(TAG_H), align: .Center, pad: ui.Insets { left: TAG_PAD } }) { mut v => v.text("text", letters, ink) }
+    }
+}
+
+/// A block of blood with its edges pushed about by noise.
+priv fn paint_torn(mut c: ui.canvas.Ctx, w: f32, h: f32, seed: f32, beat: Beat) {
+    let around = (w + h) * 2.0
+    // A canvas only holds so many triangles.
+    let steps = std.num.min<u64>((around / 2.0).to_u64(), 120)
+    let middle = ui.canvas.Pt.new(w * 0.5, h * 0.5)
+    let last = torn_edge(0.0, w, h, seed, beat)
+    for i in 1..steps + 1 {
+        let next = torn_edge(if i == steps { 0.0 } else { around * i.to_f32() / steps.to_f32() }, w, h, seed, beat)
+        c.tri_solid(middle, last, next, rgb(RED_INK), ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        last = next
+    }
+}
+
+/// The point `along` the way round the block from its top left corner.
+priv fn torn_edge(along: f32, w: f32, h: f32, seed: f32, beat: Beat) -> ui.canvas.Pt {
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    if along < w { x = along }
+    else if along < w + h { x = w; y = along - w }
+    else if along < w * 2.0 + h { x = w * 2.0 + h - along; y = h }
+    else { y = (w + h) * 2.0 - along }
+    ui.canvas.Pt.new(x + torn(x + seed, y, beat), y + torn(x + seed, y + 90.0, beat))
+}
+
+/// How far the edge is pushed at a point: a shape that stays, and a slow swell that runs along it.
+priv fn torn(x: f32, y: f32, beat: Beat) -> f32 {
+    let shape = (noise(x / 12.0, y / 8.0) - 0.5) * 2.2 + (noise(x / 5.0 + 40.0, y / 4.0) - 0.5) * 1.2
+    shape + std.f32.sin(beat.time * 2.2 + noise(x / 9.0 + 80.0, y / 7.0) * 12.0) * (0.55 + 0.75 * beat.kick)
+}
+
+/// What the tags move to: seconds, and a throb that fades from 1 after each letter typed.
+@derive(Copy)
+priv struct Beat { time: f32, kick: f32 }

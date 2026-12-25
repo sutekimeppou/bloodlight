@@ -14,6 +14,7 @@ priv fn run(home: str) -> u8 needs { ui.WindowHost, Mac, std.sys.Fs, std.sys.Std
     r.set_quit_policy(.Explicit)
 
     r.font(FACE_TEXT, "OpenMonoKinky-Regular")
+    r.font(FACE_TAG, "OpenMonoKinky-SemiBold")
 
     let s = Launcher { history: History.load(home) }
     let scan = Scan.run(home)
